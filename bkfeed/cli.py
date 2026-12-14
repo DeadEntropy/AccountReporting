@@ -1,4 +1,4 @@
-"""Command line: `bkfeed <command> …` (same as `python -m bkfeed <command> …`).
+"""Command line: `bkfeed <command> ...` (same as `python -m bkfeed <command> ...`).
 
 Thin layer: parse arguments, call one function, print the result. Never prints a secret.
 """
@@ -31,7 +31,7 @@ def _cmd_fetch(settings: config.Settings, labels: list[str]) -> int:
     if not labels and not settings.enabled_labels():
         print("No enabled connection in bkconfig.ini.", file=sys.stderr)
         return 2
-    print(f"bkfeed fetch ({settings.environment}) → {settings.plaid_path}")
+    print(f"bkfeed fetch ({settings.environment}) -> {settings.plaid_path}")
     failed = 0
     for label, result in fetch.fetch_many(settings, labels):
         if isinstance(result, Exception):
@@ -41,7 +41,7 @@ def _cmd_fetch(settings: config.Settings, labels: list[str]) -> int:
         kind = "full sync" if result.first_sync else "incremental"
         print(
             f"  ok {label} ({kind}): +{result.added} ~{result.modified} -{result.removed}, "
-            f"{result.accounts} accounts, status {result.update_status} → {result.folder.name}"
+            f"{result.accounts} accounts, status {result.update_status} -> {result.folder.name}"
         )
     return 1 if failed else 0
 

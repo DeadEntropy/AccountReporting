@@ -38,7 +38,7 @@ class FetchResult:
 
 
 def _raw(model) -> dict:
-    """SDK model → plain JSON-able dict, exactly as Plaid sent it."""
+    """SDK model -> plain JSON-able dict, exactly as Plaid sent it."""
     return json.loads(model.json())
 
 
