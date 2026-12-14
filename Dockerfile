@@ -9,10 +9,14 @@
 FROM python:3.11-slim
 
 # Install from a throwaway copy of the source: only the installed packages stay in the image.
+# Our own package is built into a wheel first (its setup.py is ours); then everything, dependencies included, is
+# installed from wheels only, so no third-party setup script runs during the build.
 COPY setup.py /src/
 COPY bkanalysis/ /src/bkanalysis/
 COPY bkfeed/ /src/bkfeed/
-RUN pip install --no-cache-dir "/src[feed]" && rm -rf /src
+RUN pip wheel --no-cache-dir --no-deps --wheel-dir /wheels /src \
+    && pip install --no-cache-dir --only-binary :all: "$(ls /wheels/bkanalysis-*.whl)[feed]" \
+    && rm -rf /src /wheels
 
 # Guard: refuse to build if config, data, notebooks or env files made it into the installed code.
 RUN pkgs="$(python -c 'import os, bkanalysis, bkfeed; print(os.path.dirname(bkanalysis.__file__), os.path.dirname(bkfeed.__file__))')" \
