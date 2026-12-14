@@ -72,3 +72,24 @@ def test_run_lock_is_exclusive(tmp_path):
                 pass
     with rawfiles.run_lock(tmp_path):  # released afterwards
         pass
+
+
+def test_refuses_run_older_than_latest(tmp_path):
+    _write(tmp_path, when=T0)
+    with pytest.raises(RuntimeError, match="clock moved backwards"):
+        _write(tmp_path, when=T0 - dt.timedelta(minutes=1))
+    assert [r.name for r in rawfiles.list_runs(tmp_path)] == ["20261214T050000Z"]
+    assert not [p for p in tmp_path.iterdir() if p.name.startswith(".tmp")]
+
+
+def test_parent_sync_failure_after_publish_is_not_a_failure(tmp_path, monkeypatch):
+    real = rawfiles._fsync_dir
+
+    def flaky(path):
+        if path == tmp_path:  # the parent sync, after the rename
+            raise OSError("fsync failed")
+        real(path)
+
+    monkeypatch.setattr(rawfiles, "_fsync_dir", flaky)
+    folder = _write(tmp_path)
+    assert rawfiles.list_runs(tmp_path) == [folder]

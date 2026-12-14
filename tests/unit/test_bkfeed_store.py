@@ -106,3 +106,9 @@ def test_token_store_refuses_loose_items_file(secrets):
     (secrets / "items.json").chmod(0o644)
     with pytest.raises(store.InsecureSecretsError):
         store.access_token(secrets, "sandbox", "bank-a")
+
+
+def test_token_store_refuses_loose_folder(secrets):
+    secrets.chmod(0o755)
+    with pytest.raises(store.InsecureSecretsError, match="chmod 700"):
+        store.access_token(secrets, "sandbox", "bank-a")

@@ -74,7 +74,13 @@ def _sync_pages(client, token: str, cursor: str | None) -> tuple[list[dict], str
 
 
 def fetch(settings: Settings, label: str, *, client=None, now: dt.datetime | None = None) -> FetchResult:
-    """Pull everything new for one connection since its last run and write one raw folder."""
+    """Pull everything new for one connection since its last run and write one raw folder (under the run lock)."""
+    with rawfiles.run_lock(settings.plaid_path):
+        return _fetch_unlocked(settings, label, client=client, now=now)
+
+
+def _fetch_unlocked(settings: Settings, label: str, *, client=None, now: dt.datetime | None = None) -> FetchResult:
+    """fetch() without taking the lock: the caller holds it."""
     conn = settings.connections.get(label)
     if conn is None:
         raise FetchError(f"Unknown connection {label!r}: add a [connection:{label}] section to bkconfig.ini.")
@@ -140,7 +146,7 @@ def fetch_many(settings: Settings, labels: list[str] | None = None) -> list[tupl
         for label in labels:
             try:
                 client = client or store.make_client(settings.secrets_path, settings.environment)
-                results.append((label, fetch(settings, label, client=client)))
+                results.append((label, _fetch_unlocked(settings, label, client=client)))
             except Exception as exc:  # noqa: BLE001 -- reported per connection by the caller
                 results.append((label, exc))
     return results

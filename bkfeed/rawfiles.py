@@ -80,6 +80,13 @@ def write_run(conn_dir: Path, when: dt.datetime, files: dict[str, object], manif
     final = conn_dir / when.astimezone(dt.timezone.utc).strftime(FOLDER_TIME_FORMAT)
     if final.exists():
         raise FileExistsError(f"{final} already exists; runs are never overwritten.")
+    # Folder names are the replay order and pick the next cursor, so they must keep increasing. Refuse a run that
+    # would sort before an existing one (clock moved backwards) rather than store it out of order.
+    runs = list_runs(conn_dir)
+    if runs and final.name <= runs[-1].name:
+        raise RuntimeError(
+            f"Run time {final.name} is not after the latest run {runs[-1].name} (clock moved backwards?); not written."
+        )
     tmp = conn_dir / f".tmp-{final.name}-{os.getpid()}"
     tmp.mkdir()
     try:
@@ -89,10 +96,13 @@ def write_run(conn_dir: Path, when: dt.datetime, files: dict[str, object], manif
             _write_file(tmp / name, text)
         _fsync_dir(tmp)
         os.rename(tmp, final)
-        _fsync_dir(conn_dir)
     except BaseException:
         shutil.rmtree(tmp, ignore_errors=True)
         raise
+    # Published: the folder is complete and in place. Syncing the parent only makes the rename durable sooner, so
+    # a failure here must not report the run as failed (it would be stored but counted as "wrote nothing").
+    with contextlib.suppress(OSError):
+        _fsync_dir(conn_dir)
     return final
 
 

@@ -42,8 +42,11 @@ def load(config_file: str | Path | None = None, environment: str | None = None) 
     """Read the settings. `environment` overrides `[bkfeed] environment` (default: sandbox)."""
     path = Path(config_file) if config_file else DEFAULT_CONFIG
     parser = configparser.ConfigParser(inline_comment_prefixes=(";", "#"))
-    if not parser.read(path):
-        raise ConfigError(f"No config file at {path.resolve()}")
+    try:
+        if not parser.read(path):
+            raise ConfigError(f"No config file at {path.resolve()}")
+    except configparser.Error as exc:  # duplicate sections/options, missing section header, bad syntax
+        raise ConfigError(f"Invalid config file {path}: {exc}") from exc
 
     env = environment or parser.get("bkfeed", "environment", fallback="sandbox")
     if env not in ENVIRONMENTS:
@@ -56,10 +59,14 @@ def load(config_file: str | Path | None = None, environment: str | None = None) 
         label = section.split(":", 1)[1].strip()
         if not LABEL_PATTERN.match(label):
             raise ConfigError(f"Invalid connection label {label!r}: lowercase letters, digits and '-' only")
+        try:
+            enabled = parser.getboolean(section, "enabled", fallback=True)
+        except ValueError as exc:
+            raise ConfigError(f"[{section}] enabled must be true or false: {exc}") from exc
         connections[label] = Connection(
             label=label,
             institution_id=parser.get(section, "institution_id", fallback=None),
-            enabled=parser.getboolean(section, "enabled", fallback=True),
+            enabled=enabled,
         )
 
     return Settings(

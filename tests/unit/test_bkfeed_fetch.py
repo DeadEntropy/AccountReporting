@@ -166,6 +166,12 @@ def test_fetch_many_reports_missing_secret_per_connection(settings, monkeypatch)
     assert isinstance(results[0][1], store.MissingSecretError)
 
 
+def test_fetch_alone_respects_lock(settings):
+    with rawfiles.run_lock(settings.plaid_path):
+        with pytest.raises(rawfiles.RunLockedError):
+            fetch.fetch(settings, "bank-a", client=FakeClient({None: [page()]}), now=T0)
+
+
 def test_fetch_many_respects_lock(settings):
     with rawfiles.run_lock(settings.plaid_path):
         with pytest.raises(rawfiles.RunLockedError):
@@ -203,6 +209,13 @@ def test_cli_fetch_failure_exit_code(ini, monkeypatch, capsys):
 def test_cli_config_error(tmp_path, capsys):
     assert cli.main(["--config", str(tmp_path / "absent.ini"), "fetch"]) == 2
     assert "No config file" in capsys.readouterr().err
+
+
+def test_cli_malformed_config(tmp_path, capsys):
+    path = tmp_path / "bkconfig.ini"
+    path.write_text("[connection:x]\nenabled = maybe\n")
+    assert cli.main(["--config", str(path), "fetch"]) == 2
+    assert "enabled must be true or false" in capsys.readouterr().err
 
 
 def test_cli_no_enabled_connection(tmp_path, capsys):

@@ -107,6 +107,7 @@ def make_client(secrets_path: Path, env: str) -> Plaid:
 
 
 def _read_items(secrets_path: Path) -> dict:
+    check_secure(secrets_path, is_dir=True)
     items_file = secrets_path / "items.json"
     if not items_file.exists():
         return {}

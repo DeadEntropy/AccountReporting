@@ -83,9 +83,10 @@ Out of scope: transforming data (that's `bkanalysis`), webhooks, any web server 
 
 ## Guards (in code, not in notebooks)
 
-- **Environment:** sandbox by default. Production needs an explicit flag **and** a production secret present; when
-  the secret is absent, refuse with a clear message (leaving it out is a deliberate safety setting, not an error to
-  work around).
+- **Environment:** sandbox by default. Production must be chosen explicitly (`environment = production` in
+  `bkconfig.ini`, which the scheduled job uses, or `--env production`) **and** needs its secret present; when the
+  secret is absent, refuse with a clear message (leaving it out is a deliberate safety setting, not an error to work
+  around).
 - **Products hard-coded to `transactions`.** No option enables `auth`, `identity`, `transfer` or others.
 - **Linking:** refuse if the label already has a token, a backup or a recovery file; show slots used and ask for
   confirmation; save the Link session before sign-in so an interrupted link can be resumed; rehearse in sandbox first.

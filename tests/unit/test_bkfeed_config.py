@@ -80,3 +80,16 @@ def test_invalid_labels_are_refused(tmp_path, label):
     path.write_text(f"[connection:{label}]\n")
     with pytest.raises(config.ConfigError, match="Invalid connection label"):
         config.load(path)
+
+
+@pytest.mark.parametrize("text, match", [
+    ("[connection:x]\nenabled = maybe\n", "enabled must be true or false"),
+    ("[connection:x]\nenabled = true\nenabled = false\n", "Invalid config file"),  # duplicate option
+    ("[connection:x]\n[connection:x]\n", "Invalid config file"),  # duplicate section
+    ("environment = sandbox\n", "Invalid config file"),  # no section header
+])
+def test_malformed_config_is_a_config_error(tmp_path, text, match):
+    path = tmp_path / "bad.ini"
+    path.write_text(text)
+    with pytest.raises(config.ConfigError, match=match):
+        config.load(path)
