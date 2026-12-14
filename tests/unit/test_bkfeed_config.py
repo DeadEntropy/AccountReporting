@@ -1,0 +1,82 @@
+"""bkfeed.config: settings file + path environment variables."""
+
+from pathlib import Path
+
+import pytest
+
+from bkfeed import config
+
+INI = """
+[bkfeed]
+environment = production            ; inline comment
+
+[schedule]
+time     = 06:30
+timezone = Europe/London
+
+[connection:bank-a]
+institution_id = ins_1
+enabled        = true
+
+[connection:bank-b]
+institution_id = ins_2
+enabled        = false
+
+[connection:bank-c]
+"""
+
+
+@pytest.fixture
+def ini(tmp_path):
+    path = tmp_path / "bkconfig.ini"
+    path.write_text(INI)
+    return path
+
+
+def test_load_reads_settings_and_connections(ini, monkeypatch):
+    monkeypatch.delenv("PLAID_PATH", raising=False)
+    monkeypatch.delenv("SECRETS_PATH", raising=False)
+    monkeypatch.delenv("DATA_PATH", raising=False)
+    s = config.load(ini)
+    assert s.environment == "production"
+    assert s.schedule_time == "06:30" and s.timezone == "Europe/London"
+    assert set(s.connections) == {"bank-a", "bank-b", "bank-c"}
+    assert s.connections["bank-a"].institution_id == "ins_1"
+    assert s.connections["bank-c"].institution_id is None
+    assert s.enabled_labels() == ["bank-a", "bank-c"]  # enabled defaults to true
+    assert (s.plaid_path, s.secrets_path, s.data_path) == (Path("/plaid"), Path("/secrets"), Path("/data"))
+
+
+def test_paths_come_from_environment(ini, monkeypatch, tmp_path):
+    monkeypatch.setenv("PLAID_PATH", str(tmp_path / "p"))
+    monkeypatch.setenv("SECRETS_PATH", str(tmp_path / "s"))
+    monkeypatch.setenv("DATA_PATH", str(tmp_path / "d"))
+    s = config.load(ini)
+    assert (s.plaid_path, s.secrets_path, s.data_path) == (tmp_path / "p", tmp_path / "s", tmp_path / "d")
+
+
+def test_environment_override_and_default(ini, tmp_path):
+    assert config.load(ini, "sandbox").environment == "sandbox"
+    minimal = tmp_path / "minimal.ini"
+    minimal.write_text("[connection:x]\n")
+    s = config.load(minimal)
+    assert s.environment == "sandbox"  # safe default
+    assert (s.schedule_time, s.timezone) == ("05:00", "America/New_York")
+
+
+def test_missing_file(tmp_path):
+    with pytest.raises(config.ConfigError, match="No config file"):
+        config.load(tmp_path / "absent.ini")
+
+
+def test_invalid_environment(ini):
+    with pytest.raises(config.ConfigError, match="environment must be"):
+        config.load(ini, "development")
+
+
+@pytest.mark.parametrize("label", ["Bank", "bank_a", "../escape", "-lead", "a" * 65])
+def test_invalid_labels_are_refused(tmp_path, label):
+    path = tmp_path / "bad.ini"
+    path.write_text(f"[connection:{label}]\n")
+    with pytest.raises(config.ConfigError, match="Invalid connection label"):
+        config.load(path)

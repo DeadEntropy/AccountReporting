@@ -1,3 +1,10 @@
 
 cd path/to/AccountReporting
 pip install -e .
+
+# Pipeline image (bkfeed + bkanalysis), from the repo root
+docker build --no-cache -t account_reporting_pipeline .
+docker run --rm account_reporting_pipeline --help
+docker tag account_reporting_pipeline deadentropy/account_reporting_pipeline:latest
+docker login
+docker push deadentropy/account_reporting_pipeline:latest

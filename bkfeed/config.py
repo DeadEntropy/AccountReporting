@@ -1,0 +1,73 @@
+"""Settings: `config/bkconfig.ini` (no secrets, no paths) plus folder paths from environment variables."""
+
+from __future__ import annotations
+
+import configparser
+import os
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+ENVIRONMENTS = ("sandbox", "production")
+DEFAULT_CONFIG = Path("config") / "bkconfig.ini"  # relative to the working directory, like bkanalysis' config.ini
+LABEL_PATTERN = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")  # labels become folder names
+
+
+class ConfigError(RuntimeError):
+    pass
+
+
+@dataclass(frozen=True)
+class Connection:
+    label: str
+    institution_id: str | None
+    enabled: bool
+
+
+@dataclass(frozen=True)
+class Settings:
+    environment: str
+    connections: dict[str, Connection]
+    plaid_path: Path
+    secrets_path: Path
+    data_path: Path
+    schedule_time: str
+    timezone: str
+
+    def enabled_labels(self) -> list[str]:
+        return [label for label, conn in self.connections.items() if conn.enabled]
+
+
+def load(config_file: str | Path | None = None, environment: str | None = None) -> Settings:
+    """Read the settings. `environment` overrides `[bkfeed] environment` (default: sandbox)."""
+    path = Path(config_file) if config_file else DEFAULT_CONFIG
+    parser = configparser.ConfigParser(inline_comment_prefixes=(";", "#"))
+    if not parser.read(path):
+        raise ConfigError(f"No config file at {path.resolve()}")
+
+    env = environment or parser.get("bkfeed", "environment", fallback="sandbox")
+    if env not in ENVIRONMENTS:
+        raise ConfigError(f"environment must be one of {ENVIRONMENTS}, got {env!r}")
+
+    connections = {}
+    for section in parser.sections():
+        if not section.startswith("connection:"):
+            continue
+        label = section.split(":", 1)[1].strip()
+        if not LABEL_PATTERN.match(label):
+            raise ConfigError(f"Invalid connection label {label!r}: lowercase letters, digits and '-' only")
+        connections[label] = Connection(
+            label=label,
+            institution_id=parser.get(section, "institution_id", fallback=None),
+            enabled=parser.getboolean(section, "enabled", fallback=True),
+        )
+
+    return Settings(
+        environment=env,
+        connections=connections,
+        plaid_path=Path(os.environ.get("PLAID_PATH", "/plaid")),
+        secrets_path=Path(os.environ.get("SECRETS_PATH", "/secrets")),
+        data_path=Path(os.environ.get("DATA_PATH", "/data")),
+        schedule_time=parser.get("schedule", "time", fallback="05:00"),
+        timezone=parser.get("schedule", "timezone", fallback="America/New_York"),
+    )

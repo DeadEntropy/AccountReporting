@@ -15,4 +15,9 @@ setup(
         "yahooquery>=2.4.1",
         "cachetools",
     ],  # external packages as dependencies
+    # bkfeed (Plaid fetch) only: pip install .[feed]. The dashboard image doesn't need it.
+    extras_require={
+        "feed": ["plaid-python>=48.2,<49", "python-dotenv>=1.0"],
+    },
+    entry_points={"console_scripts": ["bkfeed=bkfeed.cli:main"]},
 )

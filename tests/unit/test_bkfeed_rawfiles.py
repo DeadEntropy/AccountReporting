@@ -1,0 +1,74 @@
+"""bkfeed.rawfiles: append-only run folders, cursor lookup, run lock."""
+
+import datetime as dt
+import json
+
+import pytest
+
+from bkfeed import rawfiles
+
+T0 = dt.datetime(2026, 12, 14, 5, 0, 0, tzinfo=dt.timezone.utc)
+
+
+def _write(conn_dir, when=T0, cursor_after="c1", files=None):
+    return rawfiles.write_run(
+        conn_dir, when, files or {"transactions_sync.json": [{"added": []}]}, {"cursor_after": cursor_after}
+    )
+
+
+def test_write_run_creates_complete_folder(tmp_path):
+    conn = rawfiles.connection_dir(tmp_path, "sandbox", "bank-a")
+    folder = _write(conn)
+    assert folder == tmp_path / "sandbox" / "bank-a" / "20261214T050000Z"
+    assert sorted(p.name for p in folder.iterdir()) == ["manifest.json", "transactions_sync.json"]
+    assert json.loads((folder / "manifest.json").read_text()) == {"cursor_after": "c1"}
+    assert [p.name for p in conn.iterdir()] == [folder.name]  # no temporary folder left behind
+
+
+def test_folder_name_is_utc(tmp_path):
+    local = T0.astimezone(dt.timezone(dt.timedelta(hours=-5)))
+    assert _write(tmp_path, when=local).name == "20261214T050000Z"
+
+
+def test_never_overwrites(tmp_path):
+    _write(tmp_path)
+    with pytest.raises(FileExistsError):
+        _write(tmp_path)
+
+
+def test_refuses_access_token_and_leaves_nothing(tmp_path):
+    with pytest.raises(RuntimeError, match="access token"):
+        _write(tmp_path, files={"accounts_get.json": {"leak": "access-production-abc"}})
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_failed_write_leaves_no_folder(tmp_path):
+    with pytest.raises(TypeError):
+        _write(tmp_path, files={"bad.json": {"not": object()}})  # not JSON-serialisable
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_list_runs_and_latest_cursor(tmp_path):
+    assert rawfiles.list_runs(tmp_path / "absent") == []
+    assert rawfiles.latest_cursor(tmp_path) is None
+    _write(tmp_path, when=T0, cursor_after="first")
+    _write(tmp_path, when=T0 + dt.timedelta(days=1), cursor_after="second")
+    (tmp_path / ".tmp-20261216T050000Z-1").mkdir()  # an interrupted write
+    (tmp_path / "20261217T050000Z").mkdir()  # no manifest: incomplete
+    runs = rawfiles.list_runs(tmp_path)
+    assert [r.name for r in runs] == ["20261214T050000Z", "20261215T050000Z"]
+    assert rawfiles.latest_cursor(tmp_path) == "second"
+
+
+def test_empty_cursor_means_start_over(tmp_path):
+    _write(tmp_path, cursor_after="")  # Plaid had no data yet
+    assert rawfiles.latest_cursor(tmp_path) is None
+
+
+def test_run_lock_is_exclusive(tmp_path):
+    with rawfiles.run_lock(tmp_path):
+        with pytest.raises(rawfiles.RunLockedError):
+            with rawfiles.run_lock(tmp_path):
+                pass
+    with rawfiles.run_lock(tmp_path):  # released afterwards
+        pass
