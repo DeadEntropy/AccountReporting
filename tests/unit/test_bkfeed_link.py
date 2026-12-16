@@ -396,3 +396,30 @@ def test_start_link_keeps_pending_session_on_invalid_field(secrets):
     with pytest.raises(link.LinkError, match="Could not check"):
         link.start_link(secrets, "production", "chase", WANTED, client=client)
     assert secret_store.pending_link(secrets)["link_token"] == "link-old"
+
+
+def _drop_backups(secrets):
+    for p in (secrets / secret_store.BACKUP_DIR).iterdir():
+        p.chmod(0o600)
+        p.unlink()
+
+
+def test_complete_link_resume_writes_missing_backup(secrets):
+    secret_store.save_item(secrets, "production", "chase", access_token="access-sandbox-new", item_id="item-new")
+    _drop_backups(secrets)  # the save stopped between items.json and the backup
+    secret_store.save_pending_link(secrets, "production", "chase", "link-1")
+    client = fake_client()
+    result = link.complete_link(secrets, "production", "chase", WANTED, client=client, log=quiet, sleep=no_sleep)
+    assert result.verified and client.item.exchanges == 0
+    assert secret_store.has_backup(secrets, "production", "chase")
+    assert secret_store.pending_link(secrets) is None
+
+
+def test_complete_link_resume_keeps_session_if_backup_still_fails(secrets, monkeypatch):
+    secret_store.save_item(secrets, "production", "chase", access_token="access-sandbox-new", item_id="item-new")
+    _drop_backups(secrets)
+    secret_store.save_pending_link(secrets, "production", "chase", "link-1")
+    monkeypatch.setattr(secret_store, "_write_backup", lambda *a, **k: (_ for _ in ()).throw(OSError("disk full")))
+    with pytest.raises(link.LinkError, match="backup could not be written"):
+        link.complete_link(secrets, "production", "chase", WANTED, client=fake_client(), log=quiet, sleep=no_sleep)
+    assert secret_store.pending_link(secrets) is not None

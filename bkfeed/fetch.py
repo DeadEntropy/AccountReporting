@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import logging
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -19,6 +20,8 @@ from bkfeed.config import Settings
 PAGE_SIZE = 500
 MAX_PAGINATION_RESTARTS = 10
 MUTATION_DURING_PAGINATION = "TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION"
+
+log = logging.getLogger("bkfeed")
 
 
 class FetchError(RuntimeError):
@@ -62,12 +65,17 @@ def error_details(exc: Exception) -> dict:
 def _logged(settings: Settings, label: str, attempt, now: dt.datetime | None = None) -> FetchResult:
     """Run one fetch attempt and record its outcome in the fetch log (see run_log.py), then return or re-raise."""
     when = now or dt.datetime.now(dt.timezone.utc)
+    def record(**outcome) -> None:
+        if not run_log.append(settings.plaid_path, settings.environment, label, when, **outcome):
+            log.warning("Could not write the fetch log (%s): `bkfeed status` won't know about this attempt.",
+                        run_log.log_path(settings.plaid_path, settings.environment))
+
     try:
         result = attempt()
     except Exception as exc:
-        run_log.append(settings.plaid_path, settings.environment, label, when, error=error_details(exc))
+        record(error=error_details(exc))
         raise
-    run_log.append(settings.plaid_path, settings.environment, label, when, folder=result.folder)
+    record(folder=result.folder)
     return result
 
 

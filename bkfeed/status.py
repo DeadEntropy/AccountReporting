@@ -67,8 +67,10 @@ def _read_json(path) -> dict:
         return {}
 
 
-def connection_status(settings: Settings, label: str, log: list[dict], now: dt.datetime) -> ConnectionStatus:
-    """Status of one connection from its raw folders and its fetch log entries."""
+def connection_status(settings: Settings, label: str, log: list[dict], now: dt.datetime,
+                      command: str = "bkfeed") -> ConnectionStatus:
+    """Status of one connection from its raw folders and its fetch log entries. `command` starts the suggested
+    fix (e.g. 'bkfeed --env production'), so it runs against the same environment and settings."""
     env = settings.environment
     fetches = raw_files_handler.list_fetches(raw_files_handler.connection_dir(settings.plaid_path, env, label))
     latest = fetches[-1] if fetches else None
@@ -99,15 +101,15 @@ def connection_status(settings: Settings, label: str, log: list[dict], now: dt.d
     if not settings.connections[label].enabled:
         state, detail = DISABLED, "enabled = false in bkconfig.ini"
     elif error is not None and error.get("error_code") in SIGN_IN_CODES:
-        state, detail = NEEDS_SIGN_IN, f"{error['error_code']} -> bkfeed reauth {label}"
+        state, detail = NEEDS_SIGN_IN, f"{error['error_code']} -> {command} reauth {label}"
     elif error is not None:
         state, detail = FAILING, described(error)
     elif consent is not None and consent <= now:
-        state, detail = NEEDS_SIGN_IN, f"consent expired {consent:%Y-%m-%d} -> bkfeed reauth {label}"
+        state, detail = NEEDS_SIGN_IN, f"consent expired {consent:%Y-%m-%d} -> {command} reauth {label}"
     elif latest is None:
         state, detail = NEVER, "no successful fetch yet"
     elif consent is not None and consent - now <= CONSENT_WARNING:
-        state, detail = CONSENT_SOON, f"consent expires {consent:%Y-%m-%d} -> bkfeed reauth {label} before then"
+        state, detail = CONSENT_SOON, f"consent expires {consent:%Y-%m-%d} -> {command} reauth {label} before then"
     elif last_success is None or now - last_success > STALE_AFTER:
         state, detail = STALE, "no fetch for more than 2 days; is the daily job running?"
     else:
@@ -126,8 +128,8 @@ def connection_status(settings: Settings, label: str, log: list[dict], now: dt.d
     )
 
 
-def status(settings: Settings, now: dt.datetime | None = None) -> list[ConnectionStatus]:
+def status(settings: Settings, now: dt.datetime | None = None, command: str = "bkfeed") -> list[ConnectionStatus]:
     """Status of every connection in bkconfig.ini, in the order they are configured."""
     now = now or dt.datetime.now(dt.timezone.utc)
     log = run_log.read(settings.plaid_path, settings.environment)
-    return [connection_status(settings, label, log, now) for label in settings.connections]
+    return [connection_status(settings, label, log, now, command) for label in settings.connections]

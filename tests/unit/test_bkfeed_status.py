@@ -175,3 +175,33 @@ def test_cli_status_json(settings, monkeypatch, capsys):
     data = json.loads(out)
     assert code == 1  # bank-a was never fetched
     assert [(d["label"], d["state"]) for d in data] == [("bank-a", status.NEVER), ("off", status.DISABLED)]
+
+
+def test_run_log_record_after_a_cut_short_line_is_kept(settings):
+    path = run_log.log_path(settings.plaid_path, ENV)
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b'{"time": "2026-12-16T05:00:00+00:00", "label": "bank-a", "ok": true}\n{"time": "x", "err\xc3')
+    assert run_log.append(settings.plaid_path, ENV, "bank-a", NOW, error={"error_code": "ITEM_LOGIN_REQUIRED"})
+    entries = run_log.read(settings.plaid_path, ENV)  # the broken UTF-8 fragment doesn't stop the reading
+    assert [e["ok"] for e in entries] == [True, False]
+    assert entries[1]["error"]["error_code"] == "ITEM_LOGIN_REQUIRED"
+
+
+def test_run_log_write_failure_is_reported_and_warned(settings, monkeypatch, caplog):
+    settings.plaid_path.mkdir()
+    (settings.plaid_path / ENV).write_text("not a folder")  # the log can't be created under it
+    assert run_log.append(settings.plaid_path, ENV, "bank-a", NOW, error={}) is False
+    monkeypatch.setattr(secret_store, "make_client", lambda path, env: object())
+    monkeypatch.setattr(fetch, "_fetch_unlocked", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
+    with caplog.at_level("WARNING", logger="bkfeed"), pytest.raises(RuntimeError, match="boom"):
+        fetch._logged(settings, "bank-a", lambda: fetch._fetch_unlocked())
+    assert "Could not write the fetch log" in caplog.text
+
+
+def test_cli_status_suggests_commands_in_the_same_context(settings, monkeypatch, capsys):
+    _failed(settings, dt.datetime.now(dt.timezone.utc))
+    code, out = _run_cli(settings, monkeypatch, capsys)
+    assert "-> bkfeed reauth bank-a" in out
+    monkeypatch.setattr(cli.config, "load", lambda path, env: settings)
+    cli.main(["--config", "my dir/bk.ini", "--env", "production", "status"])
+    assert "-> bkfeed --config 'my dir/bk.ini' --env production reauth bank-a" in capsys.readouterr().out

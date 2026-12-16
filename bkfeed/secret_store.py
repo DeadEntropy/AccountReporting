@@ -34,6 +34,7 @@ import datetime as dt
 import fcntl
 import json
 import os
+import re
 import secrets
 import stat
 from pathlib import Path
@@ -219,9 +220,12 @@ def list_items(secrets_path: Path) -> list[dict]:
     ]
 
 
-def _files_for(folder: Path, prefix: str, env: str, label: str) -> list[Path]:
+def _files_for(folder: Path, prefix: str, env: str, label: str, own_name: re.Pattern) -> list[Path]:
     """Files in `folder` named `<prefix>...json` whose content says env/label. A name prefix alone is not enough:
-    label "bank" would also match the files of "bank-a"."""
+    label "bank" would also match the files of "bank-a".
+
+    A file that can't be read (cut short by a crash) can't say whose it is: it counts only for the label its exact
+    name belongs to (`own_name`), so it never blocks another connection, and still blocks a new link of its own."""
     if folder.is_symlink():
         raise InsecureSecretsError(f"{folder} is a symlink; refusing.")
     if not folder.is_dir():
@@ -230,18 +234,27 @@ def _files_for(folder: Path, prefix: str, env: str, label: str) -> list[Path]:
     found = []
     for p in sorted(folder.glob(f"{prefix}*.json")):
         check_secure(p)
-        data = json.loads(p.read_text(encoding="utf-8"))
-        if (data.get("env"), data.get("label")) == (env, label):
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            if own_name.fullmatch(p.name):
+                found.append(p)
+            continue
+        if isinstance(data, dict) and (data.get("env"), data.get("label")) == (env, label):
             found.append(p)
     return found
 
 
 def _backups(secrets_path: Path, env: str, label: str) -> list[Path]:
-    return _files_for(secrets_path / BACKUP_DIR, f"{env}-{label}-", env, label)
+    # <env>-<label>-<item_id>.json; Plaid item IDs contain no '-'
+    own = re.compile(rf"{re.escape(env)}-{re.escape(label)}-[^-]+\.json")
+    return _files_for(secrets_path / BACKUP_DIR, f"{env}-{label}-", env, label, own)
 
 
 def _recoveries(secrets_path: Path, env: str, label: str) -> list[Path]:
-    return _files_for(secrets_path, f"{RECOVERY_PREFIX}{env}-{label}-", env, label)
+    # RECOVERY-<env>-<label>-<UTC time>-<8 hex>.json
+    own = re.compile(rf"{re.escape(RECOVERY_PREFIX)}{re.escape(env)}-{re.escape(label)}-\d{{8}}T\d{{6}}Z-[0-9a-f]{{8}}\.json")
+    return _files_for(secrets_path, f"{RECOVERY_PREFIX}{env}-{label}-", env, label, own)
 
 
 def has_backup(secrets_path: Path, env: str, label: str) -> bool:
@@ -319,21 +332,40 @@ def _backup_path(secrets_path: Path, env: str, label: str, item_id: str) -> Path
 
 
 def _write_backup(secrets_path: Path, env: str, label: str, entry: dict) -> Path:
-    """Write-once copy of a new token: its own read-only file (400), created with O_EXCL and never opened for
-    writing again, so later bugs in items.json cannot reach it."""
+    """Write-once copy of a new token: its own read-only file (400), never opened for writing again, so later bugs
+    in items.json cannot reach it. Written complete under a hidden temporary name, then published with a hard link,
+    which (unlike a rename) refuses to replace an existing backup: a crash never leaves a half-written backup."""
     folder = secrets_path / BACKUP_DIR
     if folder.is_symlink():
         raise InsecureSecretsError(f"{folder} is a symlink; refusing.")
     folder.mkdir(mode=0o700, exist_ok=True)
     check_secure(folder, is_dir=True)
     path = _backup_path(secrets_path, env, label, entry["item_id"])
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o400)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        json.dump({"env": env, "label": label, **entry}, f, indent=2)
-        f.flush()
-        os.fsync(f.fileno())
+    tmp = folder / f".{path.name}.{secrets.token_hex(4)}.tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o400)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump({"env": env, "label": label, **entry}, f, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        os.link(tmp, path)  # FileExistsError if a backup is already there: never replaced
+    finally:
+        tmp.unlink(missing_ok=True)
     _fsync_dir(folder)
     return path
+
+
+def ensure_backup(secrets_path: Path, env: str, label: str) -> bool:
+    """Write the write-once backup of a connection already in items.json if it has none (a save that stopped
+    between the two writes). Returns True if it wrote one. No Plaid call."""
+    with _items_lock(secrets_path):
+        entry = _read_items(secrets_path).get(env, {}).get(label)
+        if entry is None:
+            raise KeyError(f"No connection {env}/{label} in {ITEMS_FILE}.")
+        if _backup_path(secrets_path, env, label, entry["item_id"]).exists():
+            return False
+        _write_backup(secrets_path, env, label, entry)
+        return True
 
 
 def _now() -> str:

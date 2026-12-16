@@ -266,3 +266,34 @@ def test_init_secrets_dir_refuses_loose_existing_folder_without_changing_it(tmp_
         secret_store.init_secrets_dir(loose)
     assert loose.stat().st_mode & 0o777 == 0o755
     assert not (loose / ".env").exists()
+
+
+def test_backup_write_leaves_no_temporary_file_and_is_never_replaced(secrets):
+    secret_store.save_item(secrets, "sandbox", "bank", access_token="access-sandbox-1", item_id="item1")
+    folder = secrets / secret_store.BACKUP_DIR
+    assert [p.name for p in folder.iterdir()] == ["sandbox-bank-item1.json"]
+    with pytest.raises(FileExistsError):
+        secret_store._write_backup(secrets, "sandbox", "bank", {"access_token": "access-sandbox-2",
+                                                                    "item_id": "item1"})
+    assert [p.name for p in folder.iterdir()] == ["sandbox-bank-item1.json"]
+
+
+def test_unreadable_backup_counts_only_for_its_own_label(secrets):
+    secret_store.save_item(secrets, "sandbox", "bank", access_token="access-sandbox-1", item_id="item1")
+    broken = secrets / secret_store.BACKUP_DIR / "sandbox-bank-b-item2.json"
+    broken.write_text('{"env": "sand')  # cut short by a crash
+    broken.chmod(0o400)
+    assert secret_store.has_backup(secrets, "sandbox", "bank")  # not blocked by bank-b's broken file
+    assert secret_store.stored_anywhere(secrets, "sandbox", "bank-b") == ["token-backups/sandbox-bank-b-item2.json"]
+
+
+def test_ensure_backup(secrets):
+    secret_store.save_item(secrets, "sandbox", "bank", access_token="access-sandbox-1", item_id="item1")
+    assert secret_store.ensure_backup(secrets, "sandbox", "bank") is False  # already there
+    backup = secrets / secret_store.BACKUP_DIR / "sandbox-bank-item1.json"
+    backup.chmod(0o600)
+    backup.unlink()
+    assert secret_store.ensure_backup(secrets, "sandbox", "bank") is True
+    assert json.loads(backup.read_text())["access_token"] == "access-sandbox-1"
+    with pytest.raises(KeyError):
+        secret_store.ensure_backup(secrets, "sandbox", "nope")

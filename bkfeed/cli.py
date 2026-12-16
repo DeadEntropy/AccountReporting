@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import shlex
 import sys
 
 from bkfeed import config
@@ -48,6 +49,16 @@ def _cmd_fetch(settings: config.Settings, labels: list[str]) -> int:
     return 1 if failed else 0
 
 
+def _command_prefix(args: argparse.Namespace) -> str:
+    """'bkfeed' plus the --config / --env given, so a suggested follow-up command runs in the same context."""
+    parts = ["bkfeed"]
+    if args.config:
+        parts.append(f"--config {shlex.quote(args.config)}")
+    if args.env:
+        parts.append(f"--env {args.env}")
+    return " ".join(parts)
+
+
 def _short_time(value: str | None, now: dt.datetime) -> str:
     """'2026-12-15 20:39 UTC (5 h ago)' from an ISO time; '-' when missing."""
     if not value:
@@ -60,11 +71,11 @@ def _short_time(value: str | None, now: dt.datetime) -> str:
     return f"{when.astimezone(dt.timezone.utc):%Y-%m-%d %H:%M} UTC ({ago} ago)"
 
 
-def _cmd_status(settings: config.Settings, as_json: bool) -> int:
+def _cmd_status(settings: config.Settings, as_json: bool, command: str) -> int:
     from bkfeed import status
 
     now = dt.datetime.now(dt.timezone.utc)
-    results = status.status(settings, now)
+    results = status.status(settings, now, command)
     if as_json:
         print(json.dumps([r.to_dict() for r in results], indent=1))
     else:
@@ -81,7 +92,7 @@ def _cmd_status(settings: config.Settings, as_json: bool) -> int:
     return 0 if all(r.state in status.HEALTHY for r in results) else 1
 
 
-def _cmd_reauth(settings: config.Settings, label: str) -> int:
+def _cmd_reauth(settings: config.Settings, label: str, command: str) -> int:
     from bkfeed import reauth
 
     env = settings.environment
@@ -103,7 +114,7 @@ def _cmd_reauth(settings: config.Settings, label: str) -> int:
               f"{consent}. Check again in a few minutes with a fetch.", file=sys.stderr)
         return 1
     print(f"Repaired: {label} reports no error{consent}. The next fetch catches up "
-          f"(now: bkfeed fetch {label}).")
+          f"(now: {command} fetch {label}).")
     return 0
 
 
@@ -171,10 +182,10 @@ def main(argv: list[str] | None = None) -> int:
             print(f"bkfeed: {_describe_error(exc)}", file=sys.stderr)
             return 1
     if args.command == "status":
-        return _cmd_status(settings, args.json)
+        return _cmd_status(settings, args.json, _command_prefix(args))
     if args.command == "reauth":
         try:
-            return _cmd_reauth(settings, args.label)
+            return _cmd_reauth(settings, args.label, _command_prefix(args))
         except Exception as exc:  # noqa: BLE001 -- report cleanly, no traceback with locals
             print(f"bkfeed: {_describe_error(exc)}", file=sys.stderr)
             return 1

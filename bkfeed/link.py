@@ -265,6 +265,12 @@ def complete_link(secrets_path: Path, env: str, label: str, institution_id: str,
     if secret_store.has_item(secrets_path, env, label):
         # An earlier call saved the token but stopped before the end: finish it, without exchanging again.
         log("Token already saved for this connection: verifying it and finishing.")
+        try:
+            if secret_store.ensure_backup(secrets_path, env, label):
+                log("Its write-once backup was missing: written now.")
+        except Exception as exc:  # noqa: BLE001 -- keep the session: the save is not complete without its backup
+            raise LinkError(f"The token is in items.json but its backup could not be written ({describe_error(exc)}). "
+                            "Fix the cause and call complete_link again (no new exchange).") from exc
         return _finish(secrets_path, env, label, client, secrets_path / secret_store.ITEMS_FILE,
                        secret_store.item_summary(secrets_path, env, label), log)
     if secret_store.has_recovery(secrets_path, env, label) and not secret_store.has_backup(secrets_path, env, label):

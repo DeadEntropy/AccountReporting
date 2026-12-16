@@ -103,6 +103,14 @@ Every change to `items.json` holds an exclusive lock (`.items.lock`). Backups an
 env and label written inside them, never by a name prefix (label `bank` must not match `bank-a`). Recovery files get
 a unique name and are created exclusively (never replaced).
 
+**Check `saved_in` after `complete_link`.** When it names a `RECOVERY-*` file instead of `items.json`, the token is
+safe but `fetch` can't use it yet (fetch reads only `items.json`), and the pending session is kept. Fix the write
+failure, then call `complete_link` again: it moves the token into `items.json` with its backup, without a new
+exchange. Likewise, if a save stopped between `items.json` and the backup, calling `complete_link` again writes the
+missing backup (`ensure_backup`) before finishing; if that still fails it raises and keeps the session.
+Backups are written complete under a hidden temporary name and published with a hard link (never replaces an
+existing one). A file that can't be read counts only for the label its exact name belongs to.
+
 ## Guards (in code, not in notebooks)
 
 - **Environment:** sandbox by default. Production must be chosen explicitly (`environment = production` in
@@ -182,6 +190,13 @@ $PLAID_PATH/<env>/<label>/<UTC timestamp>/
 |---|---|---|
 | Raw Plaid files (`PLAID_PATH`) | On the NAS share, **next to** the dashboard's data folder but **not inside** it | Can't be re-fetched, so it sits on the redundant, backed-up storage. The dashboard only needs the final CSV |
 | Secrets (`SECRETS_PATH`): `.env`, token store, backups | Server's **local disk**, owner-only permissions | The NAS share is world-writable: fine for data, not for credentials |
+
+**Threat model for the NAS side.** Anyone who can write to the share can alter the raw folders, the newest
+manifest's cursor and the fetch log: at worst fetches fail (Plaid rejects a bad cursor; a folder dated in the future
+blocks new ones) or `status` reports wrong health, until the bad files are moved aside. They can't obtain a secret
+or a token (those are only on local disk), move money (transactions only) or link a bank. Write access to the share
+already allows far worse (deleting the statements and the dataset), so bkfeed doesn't try to defend the raw files
+against it; the NAS's own snapshots and backups are the protection.
 
 ## Status
 
