@@ -168,6 +168,12 @@ The proof of concept (outside this repo) had the working code: credentials loadi
     error is covered by the next day's run; `status` reports both);
   - a run that **could not start** (lock taken, Plaid client can't be built) logs no attempt, so it stays due and is
     retried every 15 minutes.
+  - attempt times in the future are ignored (a clock moved back, or an edited log on the share would otherwise hold a
+    connection back for good); a fetch log that can't be read is skipped with a warning (the raw folders still show
+    every success).
+- `serve` reads `bkconfig.ini` again before every check: `enabled = false` pauses a connection, and a new `[schedule]`
+  applies, without a restart. If the file can't be read, nothing is fetched (not with the old settings) and the check
+  is retried every 15 minutes.
 - `serve` checks `[schedule]` at start (a bad time or time zone stops it at once, not at 05:00), sleeps in steps of at
   most 5 minutes (a clock change or a suspended host can't make it oversleep), never dies on a failed check, and
   exits cleanly on `SIGTERM` (`docker stop`; a fetch folder still being written is removed). `tzdata` comes with the

@@ -123,6 +123,23 @@ def test_unlistable_folder_falls_back_to_the_log(settings, schedule, monkeypatch
     assert scheduler.due_labels(settings, schedule, ny(2026, 12, 16, 12, 0)) == ["bank-b"]
 
 
+def test_attempt_dated_in_the_future_is_ignored(settings, schedule, caplog):
+    _attempt(settings, "bank-a", ny(2027, 1, 1, 5, 0))  # clock moved back, or an edited log on the share
+    assert scheduler.due_labels(settings, schedule, ny(2026, 12, 16, 12, 0)) == ["bank-a", "bank-b"]
+    assert "dated in the future" in caplog.text
+
+
+def test_unreadable_fetch_log_falls_back_to_the_raw_folders(settings, schedule, monkeypatch, caplog):
+    def unreadable(plaid_path, env):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(fetch_log, "read", unreadable)
+    conn = raw_files_handler.connection_dir(settings.plaid_path, settings.environment, "bank-a")
+    raw_files_handler.write_fetch_to_disk(conn, ny(2026, 12, 16, 5, 1), {}, {"cursor_after": "c"})
+    assert scheduler.due_labels(settings, schedule, ny(2026, 12, 16, 12, 0)) == ["bank-b"]
+    assert "Can't read the fetch log" in caplog.text
+
+
 # --- check: one pass of the scheduler ------------------------------------------------------------------------------
 
 def _now():
@@ -178,22 +195,65 @@ class Stop(Exception):
     pass
 
 
+class FakeClock:
+    """A controlled `now` for serve, advanced by its fake `sleep`; `stop_after` sleeps end the loop."""
+
+    def __init__(self, start, stop_after):
+        self.t, self.slept, self.stop_after = start, [], stop_after
+
+    def now(self):
+        return self.t
+
+    def sleep(self, seconds):
+        self.slept.append(seconds)
+        self.t += dt.timedelta(seconds=seconds)
+        if len(self.slept) >= self.stop_after:
+            raise Stop
+
+
 def test_serve_runs_then_sleeps_until_the_next_time(settings, monkeypatch, caplog):
     client = _client(monkeypatch)
     caplog.set_level(logging.INFO, logger="bkfeed")
-    slept = []
-
-    def sleep(seconds):
-        slept.append(seconds)
-        if len(slept) == 2:
-            raise Stop
-
+    clock = FakeClock(_now() + dt.timedelta(days=1), stop_after=2)  # after the real attempts: nothing looks future
+    clock.t = clock.t.astimezone(NY).replace(hour=12, minute=0)  # midday: the next run is 17 hours away
     with pytest.raises(Stop):
-        scheduler.serve(settings, sleep=sleep)
+        scheduler.serve(lambda: settings, now=clock.now, sleep=clock.sleep)
     assert client.calls == [None, None]
-    assert slept == [scheduler.MAX_SLEEP_S] * 2  # the next run is hours away: short steps
+    assert clock.slept == [scheduler.MAX_SLEEP_S] * 2  # short steps
     assert "daily run at 05:00 America/New_York; connections: bank-a, bank-b" in caplog.text
     assert "Next check" in caplog.text
+
+
+def test_serve_reads_the_settings_again_before_each_check(settings, monkeypatch, caplog):
+    """`enabled = false` pauses a running serve: the next check uses the edited settings."""
+    client = _client(monkeypatch)
+    caplog.set_level(logging.INFO, logger="bkfeed")
+    paused = Settings(**{**settings.__dict__, "connections": {
+        "bank-a": Connection("bank-a", "ins_1", False), "bank-b": Connection("bank-b", None, True)}})
+    loads = iter([settings, paused, paused])
+    clock = FakeClock(_now(), stop_after=1)
+    with pytest.raises(Stop):
+        scheduler.serve(lambda: next(loads), now=clock.now, sleep=clock.sleep)
+    assert client.calls == [None]  # bank-b only
+    assert "Settings changed" in caplog.text and "connections: bank-b;" in caplog.text
+
+
+def test_serve_fetches_nothing_when_the_settings_cannot_be_read(settings, monkeypatch, caplog):
+    client = _client(monkeypatch)
+    calls = []
+
+    def load():
+        calls.append(1)
+        if len(calls) > 1:
+            raise ConfigError("Invalid config file: duplicate section")
+        return settings
+
+    clock = FakeClock(_now(), stop_after=3)
+    with pytest.raises(Stop):
+        scheduler.serve(load, now=clock.now, sleep=clock.sleep)
+    assert client.calls == []
+    assert "Settings can't be read, nothing fetched: Invalid config file" in caplog.text
+    assert sum(clock.slept) == scheduler.RETRY_AFTER.total_seconds()  # retried after 15 minutes (in 5-minute steps)
 
 
 def test_serve_survives_a_failing_check(settings, monkeypatch, caplog):
@@ -207,13 +267,13 @@ def test_serve_survives_a_failing_check(settings, monkeypatch, caplog):
 
     start = _now()
     with pytest.raises(Stop):
-        scheduler.serve(settings, now=lambda: start, sleep=sleep)
+        scheduler.serve(lambda: settings, now=lambda: start, sleep=sleep)
     assert "Check failed: OSError: share unreachable" in caplog.text
 
 
 def test_serve_refuses_a_bad_schedule_at_start(settings):
     with pytest.raises(ConfigError):
-        scheduler.serve(Settings(**{**settings.__dict__, "timezone": "Nowhere/Land"}), sleep=lambda s: None)
+        scheduler.serve(lambda: Settings(**{**settings.__dict__, "timezone": "Nowhere/Land"}), sleep=lambda s: None)
 
 
 def test_sleep_until_steps_and_rereads_the_clock():
@@ -280,7 +340,7 @@ def test_cli_serve_bad_schedule(config_file, capsys, monkeypatch):
 def test_cli_serve_installs_a_sigterm_handler(config_file, monkeypatch):
     installed = {}
     monkeypatch.setattr(cli.signal, "signal", lambda signum, handler: installed.update({signum: handler}))
-    monkeypatch.setattr(scheduler, "serve", lambda settings: None)
+    monkeypatch.setattr(scheduler, "serve", lambda load_settings: None)
     assert cli.main(["--config", str(config_file), "serve"]) == 0
     with pytest.raises(SystemExit) as exc:
         installed[cli.signal.SIGTERM](cli.signal.SIGTERM, None)

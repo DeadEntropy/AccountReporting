@@ -66,7 +66,7 @@ def _cmd_serve(settings: config.Settings, args: argparse.Namespace, command_pref
     setup_logging(timestamps=True)
     signal.signal(signal.SIGTERM, _exit_on_sigterm)
     try:
-        scheduler.serve(settings)
+        scheduler.serve(lambda: config.load(args.config, args.env))  # read again before every check
     except config.ConfigError as exc:
         print(f"bkfeed: {exc}", file=sys.stderr)
         return 2

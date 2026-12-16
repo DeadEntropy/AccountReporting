@@ -11,6 +11,10 @@ When a connection is due needs no state of its own: it comes from what fetches a
 - A run that **could not start** (another fetch holds the lock, or the Plaid client can't be built, e.g. production's
   secret is left out on purpose) logs no attempt, so it stays due: it is retried every RETRY_AFTER.
 
+`bkconfig.ini` is read again at every check, so `enabled = false` pauses a connection (and a new `[schedule]` takes
+effect) without restarting `serve`. A settings file that can't be read stops that check (nothing is fetched with the
+old settings) and is retried every RETRY_AFTER.
+
 The pure functions (times, what is due, when to wake) are separate from the loop, so they can be tested without
 sleeping. Diagnostics go through logging (cli.setup_logging adds timestamps for `serve`).
 """
@@ -75,18 +79,31 @@ def _folder_time(name: str) -> dt.datetime | None:
         return None
 
 
-def last_attempts(settings: Settings) -> dict[str, dt.datetime | None]:
+def last_attempts(settings: Settings, now: dt.datetime) -> dict[str, dt.datetime | None]:
     """Per enabled connection, when a fetch was last attempted: the newest of its fetch log entries and of its raw
-    folders (None if neither exists)."""
+    folders (None if neither exists). Times after `now` are ignored: they can't be real attempts (a clock that moved
+    back, or an edited log on the share), and trusting them would hold the connection back for good. A fetch log that
+    can't be read is skipped with a warning: the raw folders still show every success."""
     from bkfeed.status import parse_time
 
     latest: dict[str, dt.datetime | None] = {label: None for label in settings.enabled_labels()}
 
     def seen(label, when) -> None:
-        if label in latest and when is not None and (latest[label] is None or when > latest[label]):
+        if label not in latest or when is None:
+            return
+        if when > now:
+            log.warning("Ignoring an attempt of %s dated in the future (%s).", label, when.isoformat())
+            return
+        if latest[label] is None or when > latest[label]:
             latest[label] = when
 
-    for entry in fetch_log.read(settings.plaid_path, settings.environment):
+    try:
+        entries = fetch_log.read(settings.plaid_path, settings.environment)
+    except OSError as exc:
+        entries = []
+        log.warning("Can't read the fetch log (%s): deciding from the raw folders only; failed attempts don't count.",
+                    describe_error(exc))
+    for entry in entries:
         seen(entry.get("label"), parse_time(entry.get("time")))
     for label in latest:
         conn_dir = raw_files_handler.connection_dir(settings.plaid_path, settings.environment, label)
@@ -102,7 +119,7 @@ def last_attempts(settings: Settings) -> dict[str, dt.datetime | None]:
 def due_labels(settings: Settings, schedule: Schedule, now: dt.datetime) -> list[str]:
     """Enabled connections with no attempt since the most recent scheduled time, in configured order."""
     since = schedule.latest(now)
-    return [label for label, when in last_attempts(settings).items() if when is None or when < since]
+    return [label for label, when in last_attempts(settings, now).items() if when is None or when < since]
 
 
 def check(settings: Settings, schedule: Schedule, now: dt.datetime) -> dt.datetime:
@@ -136,17 +153,33 @@ def _utc_now() -> dt.datetime:
     return dt.datetime.now(dt.timezone.utc)
 
 
-def serve(settings: Settings, *, now: Callable[[], dt.datetime] = _utc_now,
+def _describe_settings(settings: Settings, schedule: Schedule) -> str:
+    return (f"{settings.environment}; daily run at {schedule.at:%H:%M} {settings.timezone}; connections: "
+            f"{', '.join(settings.enabled_labels()) or 'none enabled'}; raw files in {settings.plaid_path}")
+
+
+def serve(load_settings: Callable[[], Settings], *, now: Callable[[], dt.datetime] = _utc_now,
           sleep: Callable[[float], None] = clock.sleep) -> None:
-    """Check, run what is due, sleep until the next check; forever. Raises ConfigError at start on a bad schedule.
+    """Check, run what is due, sleep until the next check; forever. `load_settings` reads bkconfig.ini: at start (a
+    ConfigError, e.g. a bad schedule, is raised) and again before every check, so edits apply without a restart.
     A failure inside a check is logged and the loop goes on: the next check retries from the stored files."""
+    settings = load_settings()
     schedule = Schedule.from_settings(settings)
-    enabled = settings.enabled_labels()
-    log.info("bkfeed serve (%s): daily run at %s %s; connections: %s; raw files in %s",
-             settings.environment, schedule.at.strftime("%H:%M"), settings.timezone,
-             ", ".join(enabled) or "none enabled", settings.plaid_path)
+    described = _describe_settings(settings, schedule)
+    log.info("bkfeed serve: %s", described)
     while True:
         started = now()
+        try:
+            settings = load_settings()
+            schedule = Schedule.from_settings(settings)
+        except ConfigError as exc:  # don't fetch with settings the operator has since changed
+            wake = started + RETRY_AFTER
+            log.error("Settings can't be read, nothing fetched: %s. Retrying at %s.", exc, _local(wake, schedule))
+            sleep_until(wake, now, sleep)
+            continue
+        if _describe_settings(settings, schedule) != described:
+            described = _describe_settings(settings, schedule)
+            log.info("Settings changed: %s", described)
         try:
             wake = check(settings, schedule, started)
         except Exception as exc:  # noqa: BLE001 -- e.g. the share is unreachable: never let the scheduler die
