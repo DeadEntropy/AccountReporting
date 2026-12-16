@@ -1,6 +1,9 @@
 """Command line: `bkfeed <command> ...` (same as `python -m bkfeed <command> ...`).
 
 Thin layer: parse arguments, call one function, print the result. Never prints a secret.
+
+Needs the `[feed]` extra (plaid-python): bkfeed always runs where it is installed (the pipeline image, the notebooks'
+venv); only the dashboard image goes without it, and it never runs bkfeed.
 """
 
 from __future__ import annotations
@@ -12,15 +15,7 @@ import shlex
 import sys
 
 from bkfeed import config
-
-
-def _describe_error(exc: BaseException) -> str:
-    """One line for any error (plaid_utils.describe_error; plain when the optional Plaid package is missing)."""
-    try:
-        from bkfeed.plaid_utils import describe_error
-    except ImportError:  # pragma: no cover -- bkfeed installed without its [feed] extra
-        return f"{type(exc).__name__}: {exc}"
-    return describe_error(exc)
+from bkfeed.plaid_utils import describe_error
 
 
 def _cmd_fetch(settings: config.Settings, args: argparse.Namespace, command_prefix: str) -> int:
@@ -36,7 +31,7 @@ def _cmd_fetch(settings: config.Settings, args: argparse.Namespace, command_pref
     for label, result in fetch.fetch_many(settings, labels):
         if isinstance(result, Exception):
             failed += 1
-            print(f"  FAILED {label}: {_describe_error(result)}", file=sys.stderr)
+            print(f"  FAILED {label}: {describe_error(result)}", file=sys.stderr)
             continue
         kind = "full sync" if result.first_sync else "incremental"
         print(
@@ -179,7 +174,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return handler(settings, args, _command_prefix(args))
     except Exception as exc:  # noqa: BLE001 -- lock, setup or file errors: one clean line, no traceback with locals
-        print(f"bkfeed: {_describe_error(exc)}", file=sys.stderr)
+        print(f"bkfeed: {describe_error(exc)}", file=sys.stderr)
         return 1
 
 
