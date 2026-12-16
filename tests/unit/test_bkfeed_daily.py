@@ -230,7 +230,7 @@ def test_serve_reads_the_settings_again_before_each_check(settings, monkeypatch,
     caplog.set_level(logging.INFO, logger="bkfeed")
     paused = Settings(**{**settings.__dict__, "connections": {
         "bank-a": Connection("bank-a", "ins_1", False), "bank-b": Connection("bank-b", None, True)}})
-    loads = iter([settings, paused, paused])
+    loads = iter([settings] + [paused] * 5)
     clock = FakeClock(_now(), stop_after=1)
     with pytest.raises(Stop):
         scheduler.serve(lambda: next(loads), now=clock.now, sleep=clock.sleep)
@@ -252,8 +252,39 @@ def test_serve_fetches_nothing_when_the_settings_cannot_be_read(settings, monkey
     with pytest.raises(Stop):
         scheduler.serve(load, now=clock.now, sleep=clock.sleep)
     assert client.calls == []
-    assert "Settings can't be read, nothing fetched: Invalid config file" in caplog.text
-    assert sum(clock.slept) == scheduler.RETRY_AFTER.total_seconds()  # retried after 15 minutes (in 5-minute steps)
+    assert caplog.text.count("Settings can't be read, nothing fetched until they can: Invalid config file") == 1
+    assert sum(clock.slept) == scheduler.RETRY_AFTER.total_seconds()  # 5-minute steps, re-reading each time
+
+
+def test_serve_applies_a_new_schedule_before_the_old_wake_time(settings, monkeypatch, caplog):
+    """At noon the 05:00 run is done and the next wake is tomorrow 05:00; changing the time to 13:00 must give a run
+    today at 13:00, not 16 hours late."""
+    caplog.set_level(logging.INFO, logger="bkfeed")
+    checks = []
+
+    def fake_check(settings_, schedule, now):
+        checks.append((schedule.at, now))
+        return schedule.next(now)
+
+    monkeypatch.setattr(scheduler, "check", fake_check)
+    at_13 = Settings(**{**settings.__dict__, "schedule_time": "13:00"})
+    loads = iter([settings, settings, at_13, at_13])
+    clock = FakeClock(ny(2026, 12, 16, 12, 0), stop_after=2)
+    with pytest.raises(Stop):
+        scheduler.serve(lambda: next(loads), now=clock.now, sleep=clock.sleep)
+    assert [at for at, _ in checks] == [dt.time(5, 0), dt.time(13, 0)]  # re-checked as soon as the edit was seen
+    assert checks[1][1] == ny(2026, 12, 16, 12, 5)
+    assert "Next check Wed 2026-12-16 13:00 EST" in caplog.text
+
+
+def test_serve_logs_the_next_check_only_when_it_changes(settings, monkeypatch, caplog):
+    caplog.set_level(logging.INFO, logger="bkfeed")
+    monkeypatch.setattr(scheduler, "check", lambda settings_, schedule, now: schedule.next(now))
+    clock = FakeClock(ny(2026, 12, 16, 12, 0), stop_after=4)
+    with pytest.raises(Stop):
+        scheduler.serve(lambda: settings, now=clock.now, sleep=clock.sleep)
+    assert clock.slept == [scheduler.MAX_SLEEP_S] * 4
+    assert caplog.text.count("Next check") == 1
 
 
 def test_serve_survives_a_failing_check(settings, monkeypatch, caplog):
@@ -274,20 +305,6 @@ def test_serve_survives_a_failing_check(settings, monkeypatch, caplog):
 def test_serve_refuses_a_bad_schedule_at_start(settings):
     with pytest.raises(ConfigError):
         scheduler.serve(lambda: Settings(**{**settings.__dict__, "timezone": "Nowhere/Land"}), sleep=lambda s: None)
-
-
-def test_sleep_until_steps_and_rereads_the_clock():
-    t = [dt.datetime(2026, 12, 16, 0, 0, tzinfo=UTC)]
-    slept = []
-
-    def sleep(seconds):
-        slept.append(seconds)
-        t[0] += dt.timedelta(seconds=seconds)
-
-    scheduler.sleep_until(t[0] + dt.timedelta(seconds=700), lambda: t[0], sleep)
-    assert slept == [300, 300, 100]
-    scheduler.sleep_until(t[0] - dt.timedelta(seconds=1), lambda: t[0], sleep)  # already past: no sleep
-    assert slept == [300, 300, 100]
 
 
 # --- run_daily and the CLI -----------------------------------------------------------------------------------------

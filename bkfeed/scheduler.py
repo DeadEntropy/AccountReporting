@@ -11,9 +11,9 @@ When a connection is due needs no state of its own: it comes from what fetches a
 - A run that **could not start** (another fetch holds the lock, or the Plaid client can't be built, e.g. production's
   secret is left out on purpose) logs no attempt, so it stays due: it is retried every RETRY_AFTER.
 
-`bkconfig.ini` is read again at every check, so `enabled = false` pauses a connection (and a new `[schedule]` takes
-effect) without restarting `serve`. A settings file that can't be read stops that check (nothing is fetched with the
-old settings) and is retried every RETRY_AFTER.
+`bkconfig.ini` is read again every few minutes (MAX_SLEEP_S), so `enabled = false` pauses a connection and a new
+`[schedule]` takes effect without restarting `serve` and without waiting for the old wake time. While the settings
+file can't be read, nothing is fetched (not with the old settings).
 
 The pure functions (times, what is due, when to wake) are separate from the loop, so they can be tested without
 sleeping. Diagnostics go through logging (cli.setup_logging adds timestamps for `serve`).
@@ -143,12 +143,6 @@ def _local(when: dt.datetime, schedule: Schedule) -> str:
     return f"{when.astimezone(schedule.tz):%a %Y-%m-%d %H:%M %Z}"
 
 
-def sleep_until(moment: dt.datetime, now: Callable[[], dt.datetime], sleep: Callable[[float], None]) -> None:
-    """Sleep in steps of at most MAX_SLEEP_S, re-reading the clock each time."""
-    while (left := (moment - now()).total_seconds()) > 0:
-        sleep(min(left, MAX_SLEEP_S))
-
-
 def _utc_now() -> dt.datetime:
     return dt.datetime.now(dt.timezone.utc)
 
@@ -160,30 +154,50 @@ def _describe_settings(settings: Settings, schedule: Schedule) -> str:
 
 def serve(load_settings: Callable[[], Settings], *, now: Callable[[], dt.datetime] = _utc_now,
           sleep: Callable[[float], None] = clock.sleep) -> None:
-    """Check, run what is due, sleep until the next check; forever. `load_settings` reads bkconfig.ini: at start (a
-    ConfigError, e.g. a bad schedule, is raised) and again before every check, so edits apply without a restart.
-    A failure inside a check is logged and the loop goes on: the next check retries from the stored files."""
+    """Check, run what is due, wait for the next check; forever.
+
+    `load_settings` reads bkconfig.ini: at start (a ConfigError, e.g. a bad schedule, is raised) and again after every
+    step of at most MAX_SLEEP_S, so an edit applies within minutes, not at the old wake time: changed settings trigger
+    a check at once (a new schedule then gives the new wake time; a disabled connection is no longer fetched). A file
+    that can't be read fetches nothing until it can. A failure inside a check is logged and the loop goes on."""
     settings = load_settings()
     schedule = Schedule.from_settings(settings)
-    described = _describe_settings(settings, schedule)
-    log.info("bkfeed serve: %s", described)
+    log.info("bkfeed serve: %s", _describe_settings(settings, schedule))
+    wake = now()  # first check at once (catches up a missed run)
+    logged_wake = settings_error = None
     while True:
-        started = now()
+        current = now()
         try:
-            settings = load_settings()
-            schedule = Schedule.from_settings(settings)
+            new_settings = load_settings()
+            new_schedule = Schedule.from_settings(new_settings)
         except ConfigError as exc:  # don't fetch with settings the operator has since changed
-            wake = started + RETRY_AFTER
-            log.error("Settings can't be read, nothing fetched: %s. Retrying at %s.", exc, _local(wake, schedule))
-            sleep_until(wake, now, sleep)
+            wake = max(wake, current + RETRY_AFTER)
+            if str(exc) != settings_error:
+                settings_error = str(exc)
+                log.error("Settings can't be read, nothing fetched until they can: %s", exc)
+            _sleep_step(wake, now, sleep)
             continue
-        if _describe_settings(settings, schedule) != described:
-            described = _describe_settings(settings, schedule)
-            log.info("Settings changed: %s", described)
-        try:
-            wake = check(settings, schedule, started)
-        except Exception as exc:  # noqa: BLE001 -- e.g. the share is unreachable: never let the scheduler die
-            wake = started + RETRY_AFTER
-            log.error("Check failed: %s", describe_error(exc))
-        log.info("Next check %s", _local(wake, schedule))
-        sleep_until(wake, now, sleep)
+        if settings_error is not None:
+            settings_error = None
+            log.info("Settings readable again.")
+        if new_settings != settings or new_schedule != schedule:
+            settings, schedule = new_settings, new_schedule
+            log.info("Settings changed: %s", _describe_settings(settings, schedule))
+            wake = current  # check now with the new settings
+        if current >= wake:
+            try:
+                wake = check(settings, schedule, current)
+            except Exception as exc:  # noqa: BLE001 -- e.g. the share is unreachable: never let the scheduler die
+                wake = current + RETRY_AFTER
+                log.error("Check failed: %s", describe_error(exc))
+        if wake != logged_wake:
+            logged_wake = wake
+            log.info("Next check %s", _local(wake, schedule))
+        _sleep_step(wake, now, sleep)
+
+
+def _sleep_step(wake: dt.datetime, now: Callable[[], dt.datetime], sleep: Callable[[float], None]) -> None:
+    """Sleep towards `wake`, at most MAX_SLEEP_S, so the loop re-reads the settings (and the clock) regularly."""
+    left = (wake - now()).total_seconds()
+    if left > 0:
+        sleep(min(left, MAX_SLEEP_S))
