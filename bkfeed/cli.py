@@ -6,6 +6,8 @@ Thin layer: parse arguments, call one function, print the result. Never prints a
 from __future__ import annotations
 
 import argparse
+import datetime as dt
+import json
 import sys
 
 from bkfeed import config
@@ -46,6 +48,39 @@ def _cmd_fetch(settings: config.Settings, labels: list[str]) -> int:
     return 1 if failed else 0
 
 
+def _short_time(value: str | None, now: dt.datetime) -> str:
+    """'2026-12-15 20:39 UTC (5 h ago)' from an ISO time; '-' when missing."""
+    if not value:
+        return "-"
+    when = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=dt.timezone.utc)
+    age = now - when
+    ago = f"{age.days} d" if age.days >= 1 else f"{int(age.total_seconds() // 3600)} h"
+    return f"{when.astimezone(dt.timezone.utc):%Y-%m-%d %H:%M} UTC ({ago} ago)"
+
+
+def _cmd_status(settings: config.Settings, as_json: bool) -> int:
+    from bkfeed import status
+
+    now = dt.datetime.now(dt.timezone.utc)
+    results = status.status(settings, now)
+    if as_json:
+        print(json.dumps([r.to_dict() for r in results], indent=1))
+    else:
+        print(f"bkfeed status ({settings.environment}), from the files in {settings.plaid_path} (no Plaid call)")
+        if not results:
+            print("  No connection in bkconfig.ini.")
+        width = max((len(r.label) for r in results), default=0)
+        for r in results:
+            print(f"  {r.label:<{width}}  {r.state}" + (f": {r.detail}" if r.detail else ""))
+            if r.state != status.DISABLED:
+                consent = r.consent_expires[:10] if r.consent_expires else "no expiry reported"
+                print(f"  {'':<{width}}  last fetch {_short_time(r.last_success, now)}; "
+                      f"bank data {_short_time(r.bank_data_updated, now)}; consent {consent}")
+    return 0 if all(r.state in status.HEALTHY for r in results) else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="bkfeed", description="Pull bank transactions from Plaid into raw files.")
     parser.add_argument(
@@ -56,6 +91,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_fetch = sub.add_parser("fetch", help="pull new transactions and store the raw responses")
     p_fetch.add_argument("labels", nargs="*", help="connections to fetch (default: every enabled connection)")
+
+    p_status = sub.add_parser(
+        "status", help="health of each connection, from the stored files (no Plaid call); exit 1 if any needs attention"
+    )
+    p_status.add_argument("--json", action="store_true", help="machine-readable output")
     return parser
 
 
@@ -99,6 +139,8 @@ def main(argv: list[str] | None = None) -> int:
         except Exception as exc:  # noqa: BLE001 -- lock or setup failure: report cleanly, no traceback with locals
             print(f"bkfeed: {_describe_error(exc)}", file=sys.stderr)
             return 1
+    if args.command == "status":
+        return _cmd_status(settings, args.json)
     return 2  # pragma: no cover -- argparse rejects unknown commands
 
 

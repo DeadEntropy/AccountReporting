@@ -52,6 +52,8 @@ bkfeed/
   link.py               check_institution(), start_link(), complete_link(), link_sandbox(): library only, see "Linking"
   fetch.py              fetch(label) → one raw folder
   raw_files_handler.py  write (atomic) and read raw folders; newest cursor; fetch lock
+  run_log.py            fetch log: one line per connection per attempt, failures included
+  status.py             status(): health of each connection, from the stored files only
   daily.py              run_daily(): fetch every enabled connection, then the bkanalysis build
   scheduler.py          serve(): sleep until the next run time, call run_daily() in-process, repeat
 ```
@@ -67,14 +69,15 @@ bkfeed/
 | `fetch [label…]` | `/transactions/sync` + `/accounts/get` + `/item/get` → raw files | One-off pull |
 | `run-daily` | `fetch` all enabled connections, then the `bkanalysis` build | What the scheduler runs |
 | `serve` | Long-running scheduler: `run-daily` at the configured time | The container's main command |
-| `status` | Per connection: Plaid error state, consent expiry, last successful fetch, slots used | Makes failures visible instead of silently stale data |
-| `list` | Local registry: label, institution, item ID, accounts | Never prints tokens |
-| `verify-tokens` | Each token stored, backed up, and still accepted by Plaid | |
-| `revoke <label>` | `/item/remove` | Emergency stop. Explicit confirmation; does not free a slot |
+| `status [--json]` | Per connection: state, last successful fetch, last error, consent expiry, when Plaid last got data from the bank | Makes failures visible instead of silently stale data. Offline (see "Status"); exit 1 if any connection needs attention |
 
 There is **no `link` command**, on purpose: see "Linking".
 
-Implemented so far: **`fetch`** (v1, tested against Plaid sandbox: full sync, then incremental from the stored cursor,
+Dropped (2026-12-16): `list` (shown by `status`), `verify-tokens` (every daily fetch proves the token works, and
+`status` shows when it stops), `revoke` (a rare emergency, done at the bank or with `/item/remove` by hand; it frees no
+slot, so it isn't worth a command that can be typed by mistake).
+
+Implemented so far: **`status`**, and **`fetch`** (v1, tested against Plaid sandbox: full sync, then incremental from the stored cursor,
 both from the command line and in the container with the raw files on the NAS share).
 
 Out of scope: transforming data (that's `bkanalysis`), webhooks, any web server or open port, money movement.
@@ -178,6 +181,27 @@ $PLAID_PATH/<env>/<label>/<UTC timestamp>/
 |---|---|---|
 | Raw Plaid files (`PLAID_PATH`) | On the NAS share, **next to** the dashboard's data folder but **not inside** it | Can't be re-fetched, so it sits on the redundant, backed-up storage. The dashboard only needs the final CSV |
 | Secrets (`SECRETS_PATH`): `.env`, token store, backups | Server's **local disk**, owner-only permissions | The NAS share is world-writable: fine for data, not for credentials |
+
+## Status
+
+`bkfeed status` makes no Plaid call and needs no secret or lock: it reads the newest raw folder of each connection
+(its `manifest.json` and `item_get.json`) and the **fetch log**, `$PLAID_PATH/<env>/fetch_log.jsonl`. `fetch` appends
+one line to that log per connection per attempt (time, label, ok, folder or Plaid's error fields; never a token),
+because a failed fetch writes no raw folder. The log is bkfeed's own: not part of the raw file format.
+
+States, most urgent first:
+
+| State | When | What to do |
+|---|---|---|
+| `needs sign-in` | Last attempt (newer than the last success) or the item reports `ITEM_LOGIN_REQUIRED`, or the consent has expired | `reauth`: sign in at the bank (update mode, same connection, no slot) |
+| `failing` | Last attempt failed with another error | Usually temporary: the next run retries |
+| `consent expires soon` | Consent ends within 30 days | `reauth` before the date |
+| `never fetched` | No raw folder yet | |
+| `stale` | Last success more than 2 days ago, no failure logged | Is the daily job running? |
+| `ok` / `disabled` | | Nothing |
+
+Without webhooks, Plaid's warnings (`PENDING_EXPIRATION`, `PENDING_DISCONNECT`) never arrive: the consent date in
+`item_get.json` and the fetch errors are what `status` has. Some banks report no consent date (Chase, Wells Fargo).
 
 ## Configuration
 

@@ -13,7 +13,7 @@ from pathlib import Path
 import plaid
 from plaid.core.api_error import ApiError
 
-from bkfeed import raw_files_handler, secret_store
+from bkfeed import raw_files_handler, run_log, secret_store
 from bkfeed.config import Settings
 
 PAGE_SIZE = 500
@@ -52,6 +52,25 @@ def plaid_error(exc: ApiError) -> dict:
     return {k: body.get(k) for k in ("error_type", "error_code", "error_message", "request_id")}
 
 
+def error_details(exc: Exception) -> dict:
+    """What the fetch log records about a failure: Plaid's error fields, or the exception's type and message."""
+    if isinstance(exc, ApiError):
+        return plaid_error(exc)
+    return {"error_type": type(exc).__name__, "error_message": str(exc)}
+
+
+def _logged(settings: Settings, label: str, attempt, now: dt.datetime | None = None) -> FetchResult:
+    """Run one fetch attempt and record its outcome in the fetch log (see run_log.py), then return or re-raise."""
+    when = now or dt.datetime.now(dt.timezone.utc)
+    try:
+        result = attempt()
+    except Exception as exc:
+        run_log.append(settings.plaid_path, settings.environment, label, when, error=error_details(exc))
+        raise
+    run_log.append(settings.plaid_path, settings.environment, label, when, folder=result.folder)
+    return result
+
+
 def _sync_pages(client, token: str, cursor: str | None) -> tuple[list[dict], str]:
     """All /transactions/sync pages from `cursor` (None = full history). Restarts from `cursor` if Plaid reports
     that the data changed during pagination, so a run never stores a partial or inconsistent sync."""
@@ -76,7 +95,7 @@ def _sync_pages(client, token: str, cursor: str | None) -> tuple[list[dict], str
 def fetch(settings: Settings, label: str, *, client=None, now: dt.datetime | None = None) -> FetchResult:
     """Pull everything new for one connection since its last run and write one raw folder (under the run lock)."""
     with raw_files_handler.fetch_lock(settings.plaid_path):
-        return _fetch_unlocked(settings, label, client=client, now=now)
+        return _logged(settings, label, lambda: _fetch_unlocked(settings, label, client=client, now=now), now)
 
 
 def _fetch_unlocked(settings: Settings, label: str, *, client=None, now: dt.datetime | None = None) -> FetchResult:
@@ -148,9 +167,13 @@ def fetch_many(settings: Settings, labels: list[str] | None = None) -> list[tupl
     with raw_files_handler.fetch_lock(settings.plaid_path):
         client = None
         for label in labels:
-            try:
+            def attempt(label=label):
+                nonlocal client
                 client = client or secret_store.make_client(settings.secrets_path, settings.environment)
-                results.append((label, _fetch_unlocked(settings, label, client=client)))
-            except Exception as exc:  # noqa: BLE001 -- reported per connection by the caller
+                return _fetch_unlocked(settings, label, client=client)
+
+            try:
+                results.append((label, _logged(settings, label, attempt)))
+            except Exception as exc:  # noqa: BLE001 -- reported per connection by the caller (and in the fetch log)
                 results.append((label, exc))
     return results

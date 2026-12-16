@@ -1,0 +1,177 @@
+"""bkfeed.status, bkfeed.run_log and the fetch log written by bkfeed.fetch (offline, no real secrets)."""
+
+import datetime as dt
+import json
+
+import pytest
+
+pytest.importorskip("plaid")  # bkfeed's optional dependency: pip install .[feed]
+
+from plaid import PlaidError  # noqa: E402
+from plaid.core.api_error import ApiError  # noqa: E402
+
+from bkfeed import cli, fetch, raw_files_handler, run_log, secret_store, status  # noqa: E402
+from bkfeed.config import Connection, Settings  # noqa: E402
+
+NOW = dt.datetime(2026, 12, 16, 12, 0, 0, tzinfo=dt.timezone.utc)
+ENV = "production"
+
+
+@pytest.fixture
+def settings(tmp_path):
+    return Settings(
+        environment=ENV,
+        connections={"bank-a": Connection("bank-a", "ins_1", True), "off": Connection("off", None, False)},
+        plaid_path=tmp_path / "plaid", secrets_path=tmp_path / "secrets", data_path=tmp_path / "data",
+        schedule_time="05:00", timezone="America/New_York",
+    )
+
+
+def _fetched(settings, when, item=None, label="bank-a"):
+    """A stored fetch folder as fetch.py writes it, with the given /item/get `item` fields."""
+    item_get = {"item": {"item_id": "item-1", "error": None, "consent_expiration_time": None, **(item or {})},
+                "status": {"transactions": {"last_successful_update": "2026-12-16T03:00:00Z"}}}
+    conn_dir = raw_files_handler.connection_dir(settings.plaid_path, ENV, label)
+    return raw_files_handler.write_fetch_to_disk(
+        conn_dir, when, {"item_get.json": item_get},
+        {"fetched_at": when.isoformat(), "cursor_after": "c", "accounts": [{"account_id": "a1"}, {"account_id": "a2"}]},
+    )
+
+
+def _failed(settings, when, code="ITEM_LOGIN_REQUIRED", label="bank-a"):
+    run_log.append(settings.plaid_path, ENV, label, when,
+                   error={"error_type": "ITEM_ERROR", "error_code": code, "error_message": "msg", "request_id": "r"})
+
+
+def _state(settings, label="bank-a"):
+    return {s.label: s for s in status.status(settings, NOW)}[label]
+
+
+def test_never_fetched(settings):
+    s = _state(settings)
+    assert (s.state, s.last_success, s.accounts) == (status.NEVER, None, None)
+
+
+def test_disabled_needs_nothing(settings):
+    _failed(settings, NOW, label="off")
+    assert _state(settings, "off").state == status.DISABLED
+
+
+def test_recent_fetch_is_ok(settings):
+    _fetched(settings, NOW - dt.timedelta(hours=7))
+    s = _state(settings)
+    assert (s.state, s.accounts, s.bank_data_updated) == (status.OK, 2, "2026-12-16T03:00:00Z")
+    assert s.last_success == "2026-12-16T05:00:00+00:00"
+
+
+def test_old_fetch_is_stale(settings):
+    _fetched(settings, NOW - dt.timedelta(days=3))
+    assert _state(settings).state == status.STALE
+
+
+def test_login_required_after_last_success_needs_sign_in(settings):
+    _fetched(settings, NOW - dt.timedelta(days=1))
+    _failed(settings, NOW - dt.timedelta(hours=7))
+    s = _state(settings)
+    assert s.state == status.NEEDS_SIGN_IN
+    assert "ITEM_LOGIN_REQUIRED" in s.detail and s.error["error_code"] == "ITEM_LOGIN_REQUIRED"
+
+
+def test_other_error_is_failing(settings):
+    _failed(settings, NOW - dt.timedelta(hours=7), code="INTERNAL_SERVER_ERROR")
+    assert _state(settings).state == status.FAILING
+
+
+def test_failure_older_than_last_success_is_ignored(settings):
+    _failed(settings, NOW - dt.timedelta(days=1))
+    _fetched(settings, NOW - dt.timedelta(hours=7))
+    assert _state(settings).state == status.OK
+
+
+def test_error_reported_on_the_item(settings):
+    _fetched(settings, NOW - dt.timedelta(hours=7), item={"error": {"error_code": "ITEM_LOGIN_REQUIRED"}})
+    assert _state(settings).state == status.NEEDS_SIGN_IN
+
+
+def test_consent_expiring_soon_then_expired(settings):
+    _fetched(settings, NOW - dt.timedelta(hours=7), item={"consent_expiration_time": "2027-01-05T00:00:00Z"})
+    s = _state(settings)
+    assert s.state == status.CONSENT_SOON and "2027-01-05" in s.detail
+    _fetched(settings, NOW - dt.timedelta(hours=6), item={"consent_expiration_time": "2026-12-01T00:00:00Z"})
+    assert _state(settings).state == status.NEEDS_SIGN_IN
+
+
+def test_consent_far_away_is_ok(settings):
+    _fetched(settings, NOW - dt.timedelta(hours=7), item={"consent_expiration_time": "2027-12-13T00:00:00Z"})
+    s = _state(settings)
+    assert (s.state, s.consent_expires) == (status.OK, "2027-12-13T00:00:00+00:00")
+
+
+def test_run_log_skips_broken_lines_and_never_keeps_a_token(settings):
+    run_log.append(settings.plaid_path, ENV, "bank-a", NOW, error={"error_message": "bad access-production-123"})
+    with open(run_log.log_path(settings.plaid_path, ENV), "a") as f:
+        f.write('{"cut short\n')
+    entries = run_log.read(settings.plaid_path, ENV)
+    assert len(entries) == 1
+    assert "access-production-" not in run_log.log_path(settings.plaid_path, ENV).read_text()
+    assert entries[0]["ok"] is False
+
+
+def _api_error(code):
+    return ApiError(status_code=400, body=PlaidError.model_construct(
+        error_type="ITEM_ERROR", error_code=code, error_message="login required", request_id="req-err"))
+
+
+def test_fetch_many_logs_successes_and_failures(settings, monkeypatch):
+    def fake_fetch(settings_, label, client=None, now=None):
+        if label == "bank-b":
+            raise _api_error("ITEM_LOGIN_REQUIRED")
+        return fetch.FetchResult(label, settings_.plaid_path / "20261216T050000Z", 1, 0, 0, 1, None, False)
+
+    monkeypatch.setattr(fetch, "_fetch_unlocked", fake_fetch)
+    monkeypatch.setattr(secret_store, "make_client", lambda path, env: object())
+    fetch.fetch_many(settings, ["bank-a", "bank-b"])
+    entries = run_log.read(settings.plaid_path, ENV)
+    assert [(e["label"], e["ok"]) for e in entries] == [("bank-a", True), ("bank-b", False)]
+    assert entries[0]["folder"] == "20261216T050000Z"
+    assert entries[1]["error"]["error_code"] == "ITEM_LOGIN_REQUIRED"
+
+
+def test_failed_client_setup_is_logged(settings, monkeypatch):
+    def no_secret(path, env):
+        raise secret_store.MissingSecretError("PLAID_SECRET_PRODUCTION is missing")
+
+    monkeypatch.setattr(secret_store, "make_client", no_secret)
+    fetch.fetch_many(settings, ["bank-a"])
+    [entry] = run_log.read(settings.plaid_path, ENV)
+    assert entry["error"] == {"error_type": "MissingSecretError", "error_message": "PLAID_SECRET_PRODUCTION is missing"}
+
+
+def test_single_fetch_logs_failure_and_reraises(settings):
+    with pytest.raises(fetch.FetchError):
+        fetch.fetch(settings, "off", now=NOW)
+    [entry] = run_log.read(settings.plaid_path, ENV)
+    assert (entry["label"], entry["ok"], entry["time"]) == ("off", False, "2026-12-16T12:00:00+00:00")
+
+
+def _run_cli(settings, monkeypatch, capsys, *args):
+    monkeypatch.setattr(cli.config, "load", lambda path, env: settings)
+    code = cli.main(["status", *args])
+    return code, capsys.readouterr().out
+
+
+def test_cli_status_text_and_exit_code(settings, monkeypatch, capsys):
+    _fetched(settings, dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=1))
+    code, out = _run_cli(settings, monkeypatch, capsys)
+    assert code == 0
+    assert "bank-a  ok" in out and "off     disabled" in out and "no Plaid call" in out
+    _failed(settings, dt.datetime.now(dt.timezone.utc))
+    code, out = _run_cli(settings, monkeypatch, capsys)
+    assert code == 1 and "needs sign-in" in out
+
+
+def test_cli_status_json(settings, monkeypatch, capsys):
+    code, out = _run_cli(settings, monkeypatch, capsys, "--json")
+    data = json.loads(out)
+    assert code == 1  # bank-a was never fetched
+    assert [(d["label"], d["state"]) for d in data] == [("bank-a", status.NEVER), ("off", status.DISABLED)]
