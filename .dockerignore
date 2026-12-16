@@ -1,0 +1,16 @@
+# Allow-list: the build context holds only what the Dockerfile installs. Everything else (tests, notebooks, docs,
+# local config, *.ini, *.csv, .env, data, .venv, .git) never reaches the Docker daemon.
+*
+!setup.py
+!bkanalysis/
+!bkfeed/
+
+# Within the allowed folders
+**/__pycache__
+**/*.pyc
+**/*.ini
+**/*.csv
+**/*.json
+**/*.ipynb
+**/.env*
+bkfeed/DESIGN.md

@@ -1,0 +1,354 @@
+# bkfeed: design
+
+Status: **draft**. Guidance for implementing `bkfeed`; update it as decisions are made.
+
+This repo is **public**: this file holds the design only. No secrets, tokens, account numbers, personal paths or real
+transaction data, here or anywhere in the repo.
+
+## Purpose
+
+`bkfeed` pulls bank transactions from **Plaid** and stores the raw responses as files. It is the only part of the
+system that talks to Plaid or holds Plaid credentials.
+
+`bkanalysis` turns those files into the standard transaction format, the same way it turns bank statements into it,
+and merges both sources. The two packages communicate **only through files**:
+
+```
+bkfeed (fetch: holds secrets)  ──▶  raw Plaid files (append-only history)  ──▶  bkanalysis (Plaid source: pure, no network)
+                                                                                    │
+                                    raw bank statements  ──▶  bkanalysis transforms ─┤
+                                                                                    ▼
+                                                                    merge (per-account cutoffs) → processing → data_manager.csv
+```
+
+Why files:
+
+- **Rebuildable:** replaying the full history of raw files regenerates the output. If the output is lost, or the
+  transform changes, nothing has to be fetched again (and some of it couldn't be: banks may only serve ~90 days).
+- **Offline development and tests:** the transform never needs credentials or network.
+- **Security:** only `bkfeed` sees the Plaid secret and access tokens.
+- **Isolated failures:** a Plaid outage stops the fetch, not the rebuild; a transform bug loses no Plaid data.
+
+## Package boundary
+
+- `bkfeed/` is a top-level package next to `bkanalysis/`, in the same repo and image build.
+- `bkanalysis` **never imports** `bkfeed`. Their only contract is the file format (see "Raw file format").
+- `plaid-python` is an **optional dependency** (`pip install .[feed]`): the dashboard image doesn't get it.
+- The Plaid source transform lives in `bkanalysis` but **outside** `transforms/account_transforms/`: those modules turn
+  one statement file into rows, while Plaid data is an incremental log (added / modified / removed) over several
+  accounts, with stable transaction IDs and richer fields. The statement `Loader` must never see Plaid files.
+
+## Code structure
+
+The `bkfeed` command is a console-script entry point declared in the packaging (`bkfeed …` = `python -m bkfeed …`).
+The CLI is a thin layer; the logic lives in plain modules that the CLI, the scheduler, tests and notebooks all call.
+
+```
+bkfeed/
+  __main__.py           python -m bkfeed → cli.main()
+  cli.py                parse arguments, call one function, print the result. No logic
+  config.py             bkconfig.ini + path environment variables; environment and label validation
+  plaid_utils.py        shared Plaid pieces: API version, environments, error helpers, Hosted Link sessions
+                        (create, scan, poll). No secret: the client comes from secret_store.make_client
+  file_utils.py         durable file writes (create + fsync, folder fsync), UTC timestamp format
+  secret_store.py       secrets folder checks, token store, backups, recovery files, pending Link session
+  link.py               check_institution(), start_link(), complete_link(), link_sandbox(): library only, see "Linking"
+  fetch.py              fetch(label) → one raw folder
+  raw_files_handler.py  the raw file format (file names, write atomic, read); newest cursor; fetch lock
+  fetch_log.py          fetch log: one line per connection per attempt, failures included
+  status.py             status(): health of each connection, from the stored files only
+  reauth.py             start_reauth(), complete_reauth(): update mode for an existing connection
+  daily.py              run_daily(): fetch every enabled connection, then the bkanalysis build
+  scheduler.py          serve(): sleep until the next run time, call run_daily() in-process, repeat
+```
+
+- `bkfeed` may import `bkanalysis` (for the build step in `run_daily()`); never the other way round.
+- Notebooks import the modules (`from bkfeed import fetch`) instead of copying code.
+
+## Commands
+
+| Command | What it does | Notes |
+|---|---|---|
+| `reauth <label>` | Update mode on an existing connection: prints a Hosted Link URL, waits for the sign-in, shows the connection's state | Same connection, same token, no new slot, nothing written (see "Re-authentication") |
+| `fetch [label…]` | `/transactions/sync` + `/accounts/get` + `/item/get` → raw files | One-off pull |
+| `run-daily` | `fetch` all enabled connections, then the `bkanalysis` build | What the scheduler runs |
+| `serve` | Long-running scheduler: `run-daily` at the configured time | The container's main command |
+| `status [--json]` | Per connection: state, last successful fetch, last error, consent expiry, when Plaid last got data from the bank | Makes failures visible instead of silently stale data. Offline (see "Status"); exit 1 if any connection needs attention |
+
+There is **no `link` command**, on purpose: see "Linking".
+
+Dropped (2026-12-16): `list` (shown by `status`), `verify-tokens` (every daily fetch proves the token works, and
+`status` shows when it stops), `revoke` (a rare emergency, done at the bank or with `/item/remove` by hand; it frees no
+slot, so it isn't worth a command that can be typed by mistake).
+
+Implemented so far: **`reauth`**, **`status`**, and **`fetch`** (v1, tested against Plaid sandbox: full sync, then incremental from the stored cursor,
+both from the command line and in the container with the raw files on the NAS share).
+
+Out of scope: transforming data (that's `bkanalysis`), webhooks, any web server or open port, money movement.
+
+## Linking (library only)
+
+A new connection uses a Plaid Trial slot, and removing a connection does not free it. Linking is rare (once per
+bank) and always done by a person, so it is **not exposed in the command line**: no typo, script or scheduled job can
+start one. The functions are tracked and tested here, and a notebook (outside this repo) calls them:
+
+| Function | What it does |
+|---|---|
+| `check_institution(client, institution_id)` | Read-only: name, OAuth, transactions support, health |
+| `start_link(secrets, env, label, institution_id)` | Refuses a label that already has a token (items, backup, recovery file) or a pending session with a completed sign-in; creates a Hosted Link session (`transactions` only, 730 days); saves the session on disk **before** returning the sign-in URL |
+| `complete_link(secrets, env, label, institution_id)` | Polls the session (every attempt, not only the first), checks the bank **before** the exchange (a wrong pick is discarded: no slot used), exchanges with retries (safe: same public token gives the same access token), saves the token (`save_item_safely`), verifies it with `/item/get` using the copy read back from disk, clears the session. Safe to call again within 30 minutes of signing in, also after a crash: this replaces `resume-link`. If the token was already saved by an interrupted call (in `items.json`, or only in a `RECOVERY-*` file, which it then moves into `items.json`), it only verifies and finishes (no second exchange) |
+| `link_sandbox(secrets, label)` | Sandbox only: a fake connection without sign-in, for tests |
+
+Token storage (`secret_store.py`): `save_item` (adds only; the write guard refuses any change that would remove or alter a
+stored token), the write-once read-only backup, `save_item_safely` (read-back check, emergency `RECOVERY-*` file,
+`TokenNotSavedError` carrying the token if even that fails), `restore_from_backup`, `list_items` (no tokens).
+Every change to `items.json` holds an exclusive lock (`.items.lock`). Backups and recovery files are matched by the
+env and label written inside them, never by a name prefix (label `bank` must not match `bank-a`). Recovery files get
+a unique name and are created exclusively (never replaced).
+
+**Check `saved_in` after `complete_link`.** When it names a `RECOVERY-*` file instead of `items.json`, the token is
+safe but `fetch` can't use it yet (fetch reads only `items.json`), and the pending session is kept. Fix the write
+failure, then call `complete_link` again: it moves the token into `items.json` with its backup, without a new
+exchange. Likewise, if a save stopped between `items.json` and the backup, calling `complete_link` again writes the
+missing backup (`ensure_backup`) before finishing; if that still fails it raises and keeps the session.
+Backups are written complete under a hidden temporary name and published with a hard link (never replaces an
+existing one). A file that can't be read counts only for the label its exact name belongs to.
+
+## Guards (in code, not in notebooks)
+
+- **Environment:** sandbox by default. Production must be chosen explicitly (`environment = production` in
+  `bkconfig.ini`, which the scheduled job uses, or `--env production`) **and** needs its secret present; when the
+  secret is absent, refuse with a clear message (leaving it out is a deliberate safety setting, not an error to work
+  around).
+- **Products hard-coded to `transactions`.** No option enables `auth`, `identity`, `transfer` or others.
+- **Linking:** library only (no command); refuse if the label already has a token, a backup or a recovery file;
+  check the bank before the exchange; save the Link session before sign-in so an interrupted link can be resumed;
+  rehearse in sandbox first.
+- **Token storage:** atomic writes (`fsync`, `os.replace`, directory `fsync`), read back and compared; never remove or
+  change a stored token; write-once read-only backup per connection; emergency recovery file if saving fails.
+- **Secrets on local disk only** (owner-only permissions; refuse a network filesystem). Never in the repo, the image,
+  logs or command output.
+- **Raw files never contain a token** (checked before writing).
+
+## Plaid notes
+
+- SDK v48 (`from plaid import Plaid, PlaidEnvironment`): the client **defaults to production**, always pass the
+  environment. Errors are `plaid.core.api_error.ApiError` with a model (not a dict) in `e.body`.
+- API version pinned (`2020-09-14`).
+- `/transactions/sync` pages with `has_more`; on `TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION` restart the
+  pagination from the cursor the sync started with.
+- Some institutions give ~90 days of history and no pending transactions, whatever is requested.
+
+## Starting point
+
+The proof of concept (outside this repo) had the working code: credentials loading and filesystem checks (moved to
+`secret_store.py`), token storage with backups and recovery (moved to `secret_store.py`), the Hosted Link flow with session polling
+(moved to `link.py`). Its notebook is now a thin client of `bkfeed` for both linking and fetching.
+
+## Data pull (fetch): draft, under discussion
+
+### Trigger
+
+- **Scheduled**, once a day at **05:00 local time**, by the container itself (option A): the container's main
+  command is `bkfeed serve`, a long-running loop that calls `run_daily()` in-process (`fetch` for every enabled
+  connection, then the `bkanalysis` build). Compose runs it with `restart: always`. Outbound only; no webhook.
+- **Missed runs:** if the server was off at 05:00, `serve` runs once at start-up when the last successful run is
+  older than the last scheduled time.
+- **Manual**: `docker compose exec <service> bkfeed fetch [label…]` (or `status`, `reauth`) inside the running
+  container; `bkfeed run-daily` runs the whole job now.
+- One run at a time (lock file). A failed connection doesn't stop the others.
+- A problem that stops every connection stops the run before any attempt and is **not** written to the fetch log:
+  the lock already taken (another fetch is running: nothing was attempted), or a Plaid client that can't be built
+  (e.g. production's secret left out on purpose). Otherwise `status` would mark every connection `failing` for
+  something that isn't about any of them. Duplicate labels on the command line are fetched once.
+
+### Inputs
+
+| Input | Source | Secret? |
+|---|---|---|
+| Environment, connections, schedule | `config/bkconfig.ini` (see "Configuration") | No |
+| Folder paths | Environment variables (see "Configuration") | No |
+| Plaid client ID + secret | `.env` in the secrets folder | Yes |
+| Access token + item ID per connection | Token store in the secrets folder | Yes |
+| Sync cursor | The newest raw file of that connection (no separate state) | No |
+
+`fetch` only reads the secrets folder (it can be mounted read-only); linking (`bkfeed.link`, from the notebook) writes to it.
+
+### Output
+
+One folder per connection per run, written to a temporary name and renamed when complete (never a partial folder):
+
+```
+$PLAID_PATH/<env>/<label>/<UTC timestamp>/
+  transactions_sync.json   every /transactions/sync page of this run, verbatim, in order
+  accounts_get.json        /accounts/get: accounts + balances (a daily balance history)
+  item_get.json            /item/get: status, consent expiry
+  manifest.json            run metadata: time, cursor before/after, counts, request IDs, SDK + API versions
+```
+
+- Written on every run, even with no new transactions (balances, proof the run happened).
+- **Append-only:** files are never edited or deleted. The `bkanalysis` Plaid source replays all folders of a
+  connection in order.
+- A run that fails writes no folder; the error goes to a run log used by `status`.
+
+### Storage locations
+
+| What | Where | Why |
+|---|---|---|
+| Raw Plaid files (`PLAID_PATH`) | On the NAS share, **next to** the dashboard's data folder but **not inside** it | Can't be re-fetched, so it sits on the redundant, backed-up storage. The dashboard only needs the final CSV |
+| Secrets (`SECRETS_PATH`): `.env`, token store, backups | Server's **local disk**, owner-only permissions | The NAS share is world-writable: fine for data, not for credentials |
+
+**Threat model for the NAS side.** Anyone who can write to the share can alter the raw folders, the newest
+manifest's cursor and the fetch log: at worst fetches fail (Plaid rejects a bad cursor; a folder dated in the future
+blocks new ones) or `status` reports wrong health, until the bad files are moved aside. They can't obtain a secret
+or a token (those are only on local disk), move money (transactions only) or link a bank. Write access to the share
+already allows far worse (deleting the statements and the dataset), so bkfeed doesn't try to defend the raw files
+against it; the NAS's own snapshots and backups are the protection.
+
+## Status
+
+`bkfeed status` makes no Plaid call and needs no secret or lock: it reads the newest raw folder of each connection
+(its `manifest.json` and `item_get.json`) and the **fetch log**, `$PLAID_PATH/<env>/fetch_log.jsonl`. `fetch` appends
+one line to that log per connection per attempt (time, label, ok, folder or Plaid's error fields; never a token),
+because a failed fetch writes no raw folder. The log is bkfeed's own: not part of the raw file format.
+
+States, most urgent first:
+
+| State | When | What to do |
+|---|---|---|
+| `needs sign-in` | Last attempt (newer than the last success) or the item reports `ITEM_LOGIN_REQUIRED`, or the consent has expired | `reauth`: sign in at the bank (update mode, same connection, no slot) |
+| `failing` | Last attempt failed with another error, or the newest fetch folder can't be read | Usually temporary: the next run retries. A damaged folder: move it aside |
+| `consent expires soon` | Consent ends within 30 days | `reauth` before the date |
+| `never fetched` | No raw folder yet | |
+| `stale` | Last success more than 2 days ago, no failure logged | Is the daily job running? |
+| `ok` / `disabled` | | Nothing |
+
+Without webhooks, Plaid's warnings (`PENDING_EXPIRATION`, `PENDING_DISCONNECT`) never arrive: the consent date in
+`item_get.json` and the fetch errors are what `status` has. Some banks report no consent date (Chase, Wells Fargo).
+
+## Re-authentication (update mode)
+
+Banks end a connection's access now and then (password change, new consent request, expired consent): its fetch
+fails with `ITEM_LOGIN_REQUIRED`, `status` shows `needs sign-in`, and the other connections keep updating. The
+daily job never waits for a person: it just fails that connection each day until it is repaired.
+
+`bkfeed reauth <label>` repairs it on Plaid's side:
+
+1. `/link/token/create` with the connection's **existing access token** and **no products** (update mode), as a
+   Hosted Link session (URL valid 30 minutes).
+2. You open the URL and sign in at the bank.
+3. `/link/token/get` is polled until a session records a success (abandoned attempts are reported and skipped).
+   Update mode yields **no public token**: nothing is exchanged, the access token and item ID don't change.
+4. `/item/get` shows whether the error has cleared, and the new consent expiry if the bank reports one.
+
+It writes nothing to the secrets folder (read-only mount is fine) and saves no session: an interrupted
+re-authentication loses nothing, run it again. It also works on a healthy connection, to renew consent before it
+expires. The next fetch continues from the stored cursor and catches up on everything missed, as far back as the
+bank serves history (Capital One: ~90 days, so don't leave it broken for months).
+
+Rehearsal in sandbox: `reauth.reset_login_sandbox(secrets_path, label)` (`/sandbox/item/reset_login`) forces
+`ITEM_LOGIN_REQUIRED`; then `bkfeed --env sandbox reauth <label>` and sign in with `user_good` / `pass_good`.
+
+## Configuration
+
+Follows the conventions of the dashboard image (`AccountReportingWebapp`): **paths come from environment variables
+with container defaults**, settings come from an `.ini` in a `config/` folder resolved relative to the working
+directory (like `bkanalysis`'s `config/config.ini`, see `config_helper.source`).
+
+| Environment variable | Default | What |
+|---|---|---|
+| `DATA_PATH` | `/data` | Dashboard data folder: the pipeline writes `data_manager.csv` here (same name and default as the dashboard) |
+| `PLAID_PATH` | `/plaid` | Raw Plaid files |
+| `SECRETS_PATH` | `/secrets` | Plaid `.env` (client ID + per-environment secrets), token store, token backups |
+
+Settings: `config/bkconfig.ini` (no secrets, no paths; `*.ini` is gitignored), kept with the deployment:
+
+```ini
+[bkfeed]
+environment = production            ; sandbox | production
+
+[schedule]
+time     = 05:00
+timezone = America/New_York
+
+[connection:<label>]                ; one section per bank login (Plaid Item)
+institution_id = ins_...
+enabled        = true               ; false pauses fetching without touching the token
+```
+
+- A connection's label links its section to its token in the secrets folder. Labels are lowercase letters, digits and
+  `-` (they become folder names).
+- `--config <file>` overrides the settings path; `--env sandbox|production` overrides `[bkfeed] environment`
+  (default: sandbox). Production still needs its secret in `.env`.
+- Secrets folder layout (same as the proof of concept): `.env` (`PLAID_CLIENT_ID`, `PLAID_SECRET_SANDBOX`,
+  `PLAID_SECRET_PRODUCTION`), `items.json` (`{env: {label: {access_token, item_id, institution, created_at}}}`),
+  `token-backups/`.
+- Naming accounts (Plaid `account_id` → the dataset's account names) is **not** `bkfeed`'s job: it lives in the
+  `bkanalysis` config (`config/config.ini`) used by the Plaid source transform.
+
+## Running in a container
+
+`bkfeed` runs in a pipeline image built from this repo. Code is in the image; **config, secrets and data are
+mounted**, so the image can be rebuilt or published freely.
+
+Image conventions, matching `AccountReportingWebapp`:
+
+- `Dockerfile`, `.dockerignore` and `BUILD_HELP` at the repo root.
+- `python:3.11-slim` base, `WORKDIR /app`.
+- **Explicit `COPY`** of the runtime code only (`bkanalysis/`, `bkfeed/`, packaging files), never `COPY . .`;
+  `.dockerignore` as defence in depth (tests, notebooks, docs, `*.ini`, `*.csv`, `.env`, data).
+- Non-root `appuser`.
+- Built, tagged and pushed to Docker Hub as `deadentropy/account_reporting_pipeline:latest` (commands in `BUILD_HELP`).
+- **Implemented** (`Dockerfile`, `.dockerignore`): installs `.[feed]` from a throwaway copy of the source, then a
+  build step refuses to finish if any `*.ini`, `*.csv`, `*.json`, `*.ipynb` or `.env*` file is in the installed
+  packages. `.dockerignore` is an allow-list (`setup.py`, `bkanalysis/`, `bkfeed/` only). `ENTRYPOINT ["bkfeed"]`;
+  `CMD` is `--help` until `serve` exists.
+- Compose hardening (tested): `read_only: true` with a `tmpfs` on `/tmp`, `cap_drop: [ALL]`,
+  `no-new-privileges`; only the mounts are writable.
+
+Mounts:
+
+| Container path | Host side | Mode |
+|---|---|---|
+| `/app/config/` | Deployment `config/` folder (`bkconfig.ini`, later `config.ini`) | read-only |
+| `/secrets` | Local disk, owner-only | read-only (linking writes to it from the host, not from the container) |
+| `/plaid` | NAS, next to the dashboard data | read-write (append-only by design) |
+| `/data` | The dashboard's data folder | read-write (pipeline output) |
+
+- **Nothing personal is ever in the image or the repo.** No config is copied into the image: it is mounted at
+  `/app/config/`. The image holds only code that is already public on GitHub, so publishing it exposes nothing.
+- Guard: a build check (CI or `BUILD_HELP`) lists the image's files and fails if it finds `*.ini`, `*.csv`, `.env`,
+  `*.json` data or notebooks.
+- **Linking** is not done in the container: it runs from the notebook on the host, writing to the same secrets
+  folder (read-write there). The scheduled job only reads it. Hosted Link needs no inbound port: the URL is opened in
+  a browser and Plaid is polled.
+- **User:** the secret files are owner-only, so the container must run with the owner's UID: compose sets `user:`
+  to it (the image's `appuser` is the default otherwise).
+- The secrets-folder checks (owner-only permissions, not a network filesystem) still run inside the container.
+- Timezone for the schedule comes from `bkconfig.ini` (`[schedule] timezone`), not from the container's clock.
+
+## Output and logs
+
+- **Command results are printed** by the CLI: the `status` table (or `--json`), the `fetch` summary, the `reauth`
+  sign-in URL, on stdout; errors (`FAILED <label>: ...`, `bkfeed: ...`) on stderr. They are the product of the
+  command, so no timestamps or levels.
+- **Diagnostics go through `logging`**: each module logs to `logging.getLogger(__name__)` (progress while waiting
+  for a sign-in, retries, a fetch log that couldn't be written). The library never decides where they go:
+  `cli.setup_logging()` sends the `bkfeed` loggers to stderr from INFO; a notebook calls `logging.basicConfig`;
+  tests read them with `caplog`. `serve` will use the same setup with timestamps.
+- **What is kept:** output of `docker compose exec ... bkfeed <command>` goes only to the terminal that ran it (the
+  reauth URL is never stored). The output of the container's main process (`serve`) goes to Docker's log (`docker
+  logs`); its compose service sets log rotation (e.g. `max-size: 10m`, `max-file: 3`). The durable history is the
+  fetch log (`fetch_log.jsonl`) and the raw fetch folders, which is what `status` reads.
+
+## Decisions log
+
+- Daily run at 05:00 local time, scheduled **inside the container** (`bkfeed serve`, like chore-aisist), not by
+  host cron or a systemd timer.
+- Raw Plaid data on the NAS next to the dashboard data (not inside it); secrets on local disk.
+- Settings in `config/bkconfig.ini`, paths in environment variables, secrets in `.env`: same conventions as the
+  dashboard image and `bkanalysis`.
+- Container conventions copied from `AccountReportingWebapp` (slim base, explicit `COPY`, non-root, Docker Hub via
+  `BUILD_HELP`), except that config is mounted, not baked in.
+- No seeding: the history starts with the first `bkfeed fetch`, not with the proof of concept's captures.
+- Linking is a library (`bkfeed.link`), called from a notebook, never a command: a slot can't be used by mistake.
