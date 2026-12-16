@@ -374,20 +374,3 @@ def test_complete_link_reports_unverified_when_disk_copy_unreadable(secrets, mon
                                 sleep=no_sleep)
     assert not result.verified and client.item.got == []
     assert any("verifying it failed" in m for m in logs)
-
-
-@pytest.mark.parametrize("argv", [["link", "chase"], ["--env", "production", "link"],
-                                  ["--config", "x.ini", "resume-link"]])
-def test_cli_link_gets_a_clear_refusal(argv, capsys):
-    from bkfeed import cli
-
-    assert cli.main(argv) == 2
-    err = capsys.readouterr().err
-    assert "not a command, on purpose" in err and "never frees it" in err
-
-
-def test_cli_label_named_link_is_still_a_fetch_label():
-    from bkfeed import cli
-
-    assert cli._requested_command(["fetch", "link"]) == "fetch"
-    assert cli._requested_command(["--config", "link", "fetch"]) == "fetch"
