@@ -6,7 +6,8 @@ import pytest
 
 from bkfeed import config
 
-INI = """
+# A bkconfig.ini using every setting: environment, schedule, three connections.
+SAMPLE_CONFIG = """
 [bkfeed]
 environment = production            ; inline comment
 
@@ -27,17 +28,18 @@ enabled        = false
 
 
 @pytest.fixture
-def ini(tmp_path):
+def config_file(tmp_path):
+    """Path to a bkconfig.ini holding SAMPLE_CONFIG."""
     path = tmp_path / "bkconfig.ini"
-    path.write_text(INI)
+    path.write_text(SAMPLE_CONFIG)
     return path
 
 
-def test_load_reads_settings_and_connections(ini, monkeypatch):
+def test_load_reads_settings_and_connections(config_file, monkeypatch):
     monkeypatch.delenv("PLAID_PATH", raising=False)
     monkeypatch.delenv("SECRETS_PATH", raising=False)
     monkeypatch.delenv("DATA_PATH", raising=False)
-    s = config.load(ini)
+    s = config.load(config_file)
     assert s.environment == "production"
     assert s.schedule_time == "06:30" and s.timezone == "Europe/London"
     assert set(s.connections) == {"bank-a", "bank-b", "bank-c"}
@@ -47,16 +49,16 @@ def test_load_reads_settings_and_connections(ini, monkeypatch):
     assert (s.plaid_path, s.secrets_path, s.data_path) == (Path("/plaid"), Path("/secrets"), Path("/data"))
 
 
-def test_paths_come_from_environment(ini, monkeypatch, tmp_path):
+def test_paths_come_from_environment(config_file, monkeypatch, tmp_path):
     monkeypatch.setenv("PLAID_PATH", str(tmp_path / "p"))
     monkeypatch.setenv("SECRETS_PATH", str(tmp_path / "s"))
     monkeypatch.setenv("DATA_PATH", str(tmp_path / "d"))
-    s = config.load(ini)
+    s = config.load(config_file)
     assert (s.plaid_path, s.secrets_path, s.data_path) == (tmp_path / "p", tmp_path / "s", tmp_path / "d")
 
 
-def test_environment_override_and_default(ini, tmp_path):
-    assert config.load(ini, "sandbox").environment == "sandbox"
+def test_environment_override_and_default(config_file, tmp_path):
+    assert config.load(config_file, "sandbox").environment == "sandbox"
     minimal = tmp_path / "minimal.ini"
     minimal.write_text("[connection:x]\n")
     s = config.load(minimal)
@@ -69,9 +71,9 @@ def test_missing_file(tmp_path):
         config.load(tmp_path / "absent.ini")
 
 
-def test_invalid_environment(ini):
+def test_invalid_environment(config_file):
     with pytest.raises(config.ConfigError, match="environment must be"):
-        config.load(ini, "development")
+        config.load(config_file, "development")
 
 
 @pytest.mark.parametrize("label", ["Bank", "bank_a", "../escape", "-lead", "a" * 65])
@@ -96,13 +98,13 @@ def test_malformed_config_is_a_config_error(tmp_path, text, match):
 
 
 def test_duplicate_label_after_normalisation_is_refused(tmp_path):
-    ini = tmp_path / "bk.ini"
-    ini.write_text("[connection:chase]\ninstitution_id = ins_56\n[connection: chase ]\nenabled = false\n")
+    config_file = tmp_path / "bk.ini"
+    config_file.write_text("[connection:chase]\ninstitution_id = ins_56\n[connection: chase ]\nenabled = false\n")
     with pytest.raises(config.ConfigError, match="defined twice"):
-        config.load(ini)
+        config.load(config_file)
 
 
 def test_percent_sign_is_plain_text(tmp_path):
-    ini = tmp_path / "bk.ini"
-    ini.write_text("[connection:chase]\ninstitution_id = ins_%56\nenabled = true\n")
-    assert config.load(ini).connections["chase"].institution_id == "ins_%56"
+    config_file = tmp_path / "bk.ini"
+    config_file.write_text("[connection:chase]\ninstitution_id = ins_%56\nenabled = true\n")
+    assert config.load(config_file).connections["chase"].institution_id == "ins_%56"

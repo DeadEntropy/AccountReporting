@@ -181,28 +181,29 @@ def test_fetch_many_respects_lock(settings):
 # --- CLI -----------------------------------------------------------------------------------------------------------
 
 @pytest.fixture
-def ini(tmp_path, monkeypatch):
+def config_file(tmp_path, monkeypatch):
+    """Path to a minimal bkconfig.ini (sandbox, one connection bank-a); raw files go to a temporary folder."""
     monkeypatch.setenv("PLAID_PATH", str(tmp_path / "plaid"))
     path = tmp_path / "bkconfig.ini"
     path.write_text("[bkfeed]\nenvironment = sandbox\n[connection:bank-a]\n")
     return path
 
 
-def test_cli_fetch_success(ini, monkeypatch, capsys):
+def test_cli_fetch_success(config_file, monkeypatch, capsys):
     client = FakeClient({None: [page(added=[txn("t1")])]})
     monkeypatch.setattr(secret_store, "make_client", lambda path, env: client)
     monkeypatch.setattr(secret_store, "access_token", lambda path, env, label: FAKE_TOKEN)
-    assert cli.main(["--config", str(ini), "fetch"]) == 0
+    assert cli.main(["--config", str(config_file), "fetch"]) == 0
     out = capsys.readouterr()
     assert "ok bank-a (full sync): +1 ~0 -0" in out.out
     assert FAKE_TOKEN not in out.out + out.err
 
 
-def test_cli_fetch_failure_exit_code(ini, monkeypatch, capsys):
+def test_cli_fetch_failure_exit_code(config_file, monkeypatch, capsys):
     client = FakeClient({None: [api_error("ITEM_LOGIN_REQUIRED")]})
     monkeypatch.setattr(secret_store, "make_client", lambda path, env: client)
     monkeypatch.setattr(secret_store, "access_token", lambda path, env, label: FAKE_TOKEN)
-    assert cli.main(["--config", str(ini), "fetch", "bank-a"]) == 1
+    assert cli.main(["--config", str(config_file), "fetch", "bank-a"]) == 1
     assert "FAILED bank-a: Plaid TRANSACTIONS_ERROR/ITEM_LOGIN_REQUIRED" in capsys.readouterr().err
 
 
@@ -225,7 +226,7 @@ def test_cli_no_enabled_connection(tmp_path, capsys):
     assert "No enabled connection" in capsys.readouterr().err
 
 
-def test_cli_lock_held(ini, tmp_path, capsys):
+def test_cli_lock_held(config_file, tmp_path, capsys):
     with raw_files_handler.fetch_lock(tmp_path / "plaid"):
-        assert cli.main(["--config", str(ini), "fetch"]) == 1
+        assert cli.main(["--config", str(config_file), "fetch"]) == 1
     assert "FetchLockedError" in capsys.readouterr().err
