@@ -256,3 +256,17 @@ def test_fetch_log_refuses_a_symlink(settings, tmp_path):
     path.symlink_to(target)
     assert fetch_log.append(settings.plaid_path, ENV, "bank-a", NOW, error={}) is False
     assert target.read_text() == "{}"
+
+
+def test_unlistable_fetch_folders_fail_only_that_connection(settings, monkeypatch):
+    real = raw_files_handler.list_fetches
+
+    def denied(conn_dir):
+        if conn_dir.name == "bank-a":
+            raise PermissionError(13, "Permission denied")
+        return real(conn_dir)
+
+    monkeypatch.setattr(raw_files_handler, "list_fetches", denied)
+    states = {s.label: s for s in status.status(settings, NOW)}
+    assert states["bank-a"].state == status.FAILING and "can't list the fetch folders" in states["bank-a"].detail
+    assert states["off"].state == status.DISABLED  # the other connections still report

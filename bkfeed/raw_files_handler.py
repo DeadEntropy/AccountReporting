@@ -136,12 +136,17 @@ def fetch_lock(plaid_path: Path):
     Does not wait: if another fetch holds the lock, raises FetchLockedError at once. The lock is released when the
     block ends, also on errors, and by the system if the process dies. The `.lock` file itself is left in place."""
     plaid_path.mkdir(parents=True, exist_ok=True)
-    with open(plaid_path / ".lock", "a", encoding="utf-8") as f:
+    # O_NOFOLLOW: a symlink planted at this path (the share is writable by others) can't make the fetch create or
+    # open a file elsewhere, such as in the secrets folder.
+    fd = os.open(plaid_path / ".lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o644)
+    try:
         try:
-            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
             raise FetchLockedError(f"Another bkfeed fetch holds {plaid_path / '.lock'}; try again later.") from exc
         try:
             yield
         finally:
-            fcntl.flock(f, fcntl.LOCK_UN)
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)

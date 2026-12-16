@@ -93,3 +93,22 @@ def test_parent_sync_failure_after_publish_is_not_a_failure(tmp_path, monkeypatc
     monkeypatch.setattr(raw_files_handler, "fsync_dir", flaky)
     folder = _write(tmp_path)
     assert raw_files_handler.list_fetches(tmp_path) == [folder]
+
+
+def test_fetch_lock_refuses_a_symlink(tmp_path):
+    secrets = tmp_path / "secrets"
+    secrets.mkdir()
+    plaid = tmp_path / "plaid"
+    plaid.mkdir()
+    (plaid / ".lock").symlink_to(secrets / "pending_link.json")
+    with pytest.raises(OSError):
+        with raw_files_handler.fetch_lock(plaid):
+            pass
+    assert not (secrets / "pending_link.json").exists()  # nothing created through the link
+
+
+def test_fetch_lock_is_released(tmp_path):
+    with raw_files_handler.fetch_lock(tmp_path):
+        pass
+    with raw_files_handler.fetch_lock(tmp_path):  # a second run can take it
+        pass

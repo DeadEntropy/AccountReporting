@@ -101,12 +101,20 @@ def connection_status(settings: Settings, label: str, log: list[dict], now: dt.d
     """Status of one connection from its raw folders and its fetch log entries. `command_prefix` starts the
     suggested fix (e.g. 'bkfeed --env production'), so it runs against the same environment and settings."""
     env = settings.environment
-    fetches = raw_files_handler.list_fetches(raw_files_handler.connection_dir(settings.plaid_path, env, label))
+    conn_dir = raw_files_handler.connection_dir(settings.plaid_path, env, label)
+    try:
+        fetches, unlisted = raw_files_handler.list_fetches(conn_dir), None
+    except OSError as exc:  # e.g. a folder that can't be opened: this connection is failing, the others still report
+        fetches, unlisted = [], {"error_type": "UnreadableFetch",
+                                 "error_message": f"can't list the fetch folders in {conn_dir} ({type(exc).__name__}); "
+                                                  "check their permissions"}
     latest = fetches[-1] if fetches else None
     attempts = [e for e in log if e.get("label") == label]
     last_attempt = attempts[-1] if attempts else None
     logged_folders = [e.get("folder") for e in attempts if e.get("ok") and isinstance(e.get("folder"), str)]
     manifest, item_response, unreadable = _read_latest(latest, logged_folders[-1] if logged_folders else None)
+    if unlisted:
+        manifest, item_response, unreadable = {}, {}, unlisted
     item = item_response.get("item") or {}
 
     last_success = parse_time(manifest.get("fetched_at"))
