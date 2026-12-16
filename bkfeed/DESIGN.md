@@ -32,9 +32,11 @@ Why files:
 ## Package boundary
 
 - `bkfeed/` is a top-level package next to `bkanalysis/`, in the same repo and image build.
-- `bkanalysis` **never imports** `bkfeed`. Their only contract is the file format (see "Raw file format").
+- `bkanalysis` **never imports** `bkfeed`. Their only contract is the file format, defined once in
+  `bkanalysis/transforms/plaid/raw_files.py` (folder layout, file names, read-only functions); `bkfeed` imports it from
+  there (see "Output").
 - `plaid-python` is an **optional dependency** (`pip install .[feed]`): the dashboard image doesn't get it.
-- The Plaid source transform lives in `bkanalysis` but **outside** `transforms/account_transforms/`: those modules turn
+- The Plaid source transform lives in `bkanalysis/transforms/plaid/`, **next to** `transforms/account_transforms/`: those modules turn
   one statement file into rows, while Plaid data is an incremental log (added / modified / removed) over several
   accounts, with stable transaction IDs and richer fields. The statement `Loader` must never see Plaid files.
 
@@ -54,7 +56,8 @@ bkfeed/
   secret_store.py       secrets folder checks, token store, backups, recovery files, pending Link session
   link.py               check_institution(), start_link(), complete_link(), link_sandbox(): library only, see "Linking"
   fetch.py              fetch(label) → one raw folder
-  raw_files_handler.py  the raw file format (file names, write atomic, read); newest cursor; fetch lock
+  raw_files_handler.py  writing side of the raw file format (atomic folder write, token check); newest cursor; fetch
+                        lock. The format and its readers come from bkanalysis.transforms.plaid.raw_files
   fetch_log.py          fetch log: one line per connection per attempt, failures included
   status.py             status(): health of each connection, from the stored files only
   reauth.py             start_reauth(), complete_reauth(): update mode for an existing connection
