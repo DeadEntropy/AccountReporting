@@ -4,8 +4,8 @@ The only module that touches secrets: everything else gets a Plaid client or a t
 below are enforced in one place.
 
 Two sides:
-- Read side (`make_client`, `access_token`, `has_item`, `list_items`, `stored_anywhere`...): used by `fetch` every
-  day, which is why the scheduled container can mount the folder read-only.
+- Read side (`make_client`, `access_token`, `has_item`, `list_items`, `token_locations`...): used by `fetch` every
+  day and by `reauth`, which is why the scheduled container can mount the folder read-only.
 - Write side (`save_item_safely`, backups, recovery files, the pending Link session, `restore_from_backup`): used only
   by `bkfeed.link`, i.e. when a person links a bank from a notebook.
 
@@ -24,7 +24,7 @@ Rules:
 - The environment is always passed explicitly: the Plaid SDK defaults to PRODUCTION.
 - A stored token is never removed or changed: writes to items.json may only add connections. A Plaid Trial slot is
   never freed, so a lost token is a lost slot.
-- Only `fetch` reads this folder; the write side is used by `bkfeed.link` (a library, called from a notebook).
+- `fetch`, `reauth` and `link` read this folder; only `bkfeed.link` (a library, called from a notebook) writes to it.
 """
 
 from __future__ import annotations
@@ -40,11 +40,13 @@ import stat
 from pathlib import Path
 
 from dotenv import dotenv_values
-from plaid import Plaid, PlaidEnvironment
+from plaid import Plaid
 
-PLAID_ENVIRONMENTS = {"sandbox": PlaidEnvironment.SANDBOX, "production": PlaidEnvironment.PRODUCTION}
-SECRET_KEYS = {"sandbox": "PLAID_SECRET_SANDBOX", "production": "PLAID_SECRET_PRODUCTION"}
-API_VERSION = "2020-09-14"
+from bkfeed.config import ENVIRONMENTS
+from bkfeed.fs_utils import create_file, fsync_dir, utc_stamp
+from bkfeed.plaid_api import API_VERSION, PLAID_ENVIRONMENTS
+
+SECRET_KEYS = {env: f"PLAID_SECRET_{env.upper()}" for env in ENVIRONMENTS}  # PLAID_SECRET_SANDBOX, ..._PRODUCTION
 NETWORK_FS = {"nfs", "nfs4", "cifs", "smb3", "smbfs", "fuse.sshfs", "9p"}
 ITEMS_FILE = "items.json"
 BACKUP_DIR = "token-backups"
@@ -67,6 +69,11 @@ class InsecureSecretsError(RuntimeError):
 
 class MissingSecretError(RuntimeError):
     """A credential needed for the requested environment is absent from `.env`."""
+
+
+class BackupMismatchError(RuntimeError):
+    """A connection's backup exists but can't be read or holds another token or item. Backups are write-once, so it
+    is reported, never replaced."""
 
 
 class TokenNotSavedError(RuntimeError):
@@ -192,16 +199,15 @@ def has_item(secrets_path: Path, env: str, label: str) -> bool:
 
 def access_token(secrets_path: Path, env: str, label: str) -> str:
     """Token for an API call. Pass it straight to the client; never display or log it."""
-    items = _read_items(secrets_path).get(env, {})
-    if label not in items:
+    if not has_item(secrets_path, env, label):
         raise KeyError(f"No access token for {env}/{label} in {secrets_path / ITEMS_FILE} (link it first).")
-    return items[label]["access_token"]
+    return access_token_from(secrets_path / ITEMS_FILE, env, label)
 
 
 def item_summary(secrets_path: Path, env: str, label: str) -> dict:
     """Stored metadata for a connection, without the token."""
     entry = _read_items(secrets_path).get(env, {}).get(label, {})
-    return {k: v for k, v in entry.items() if k not in ("access_token", "cursor")}
+    return {k: v for k, v in entry.items() if k != "access_token"}
 
 
 def list_items(secrets_path: Path) -> list[dict]:
@@ -220,7 +226,7 @@ def list_items(secrets_path: Path) -> list[dict]:
     ]
 
 
-def _files_for(folder: Path, prefix: str, env: str, label: str, own_name: re.Pattern) -> list[Path]:
+def _files_for_connection(folder: Path, prefix: str, env: str, label: str, own_name: re.Pattern) -> list[Path]:
     """Files in `folder` named `<prefix>...json` whose content says env/label. A name prefix alone is not enough:
     label "bank" would also match the files of "bank-a".
 
@@ -248,13 +254,13 @@ def _files_for(folder: Path, prefix: str, env: str, label: str, own_name: re.Pat
 def _backups(secrets_path: Path, env: str, label: str) -> list[Path]:
     # <env>-<label>-<item_id>.json; Plaid item IDs contain no '-'
     own = re.compile(rf"{re.escape(env)}-{re.escape(label)}-[^-]+\.json")
-    return _files_for(secrets_path / BACKUP_DIR, f"{env}-{label}-", env, label, own)
+    return _files_for_connection(secrets_path / BACKUP_DIR, f"{env}-{label}-", env, label, own)
 
 
 def _recoveries(secrets_path: Path, env: str, label: str) -> list[Path]:
     # RECOVERY-<env>-<label>-<UTC time>-<8 hex>.json
     own = re.compile(rf"{re.escape(RECOVERY_PREFIX)}{re.escape(env)}-{re.escape(label)}-\d{{8}}T\d{{6}}Z-[0-9a-f]{{8}}\.json")
-    return _files_for(secrets_path, f"{RECOVERY_PREFIX}{env}-{label}-", env, label, own)
+    return _files_for_connection(secrets_path, f"{RECOVERY_PREFIX}{env}-{label}-", env, label, own)
 
 
 def has_backup(secrets_path: Path, env: str, label: str) -> bool:
@@ -265,7 +271,7 @@ def has_recovery(secrets_path: Path, env: str, label: str) -> bool:
     return bool(_recoveries(secrets_path, env, label))
 
 
-def stored_anywhere(secrets_path: Path, env: str, label: str) -> list[str]:
+def token_locations(secrets_path: Path, env: str, label: str) -> list[str]:
     """Where a token for env/label is already kept: items.json, a backup, a recovery file. Empty = never linked."""
     found = []
     if has_item(secrets_path, env, label):
@@ -278,15 +284,6 @@ def stored_anywhere(secrets_path: Path, env: str, label: str) -> list[str]:
 # --- Writing (used by bkfeed.link only) ---------------------------------------------------------------------------
 
 
-def _fsync_dir(path: Path) -> None:
-    """Make a create or rename in `path` durable (power cut right after os.replace)."""
-    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-
-
 def _write_private(path: Path, data: dict) -> None:
     """Atomic write, mode 600 from creation (never a moment where the file is readable by others)."""
     check_secure(path.parent, is_dir=True)
@@ -297,7 +294,7 @@ def _write_private(path: Path, data: dict) -> None:
         f.flush()
         os.fsync(f.fileno())
     os.replace(tmp, path)
-    _fsync_dir(path.parent)
+    fsync_dir(path.parent)
 
 
 @contextlib.contextmanager
@@ -342,30 +339,37 @@ def _write_backup(secrets_path: Path, env: str, label: str, entry: dict) -> Path
     check_secure(folder, is_dir=True)
     path = _backup_path(secrets_path, env, label, entry["item_id"])
     tmp = folder / f".{path.name}.{secrets.token_hex(4)}.tmp"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o400)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump({"env": env, "label": label, **entry}, f, indent=2)
-            f.flush()
-            os.fsync(f.fileno())
+        create_file(tmp, json.dumps({"env": env, "label": label, **entry}, indent=2), 0o400)
         os.link(tmp, path)  # FileExistsError if a backup is already there: never replaced
     finally:
         tmp.unlink(missing_ok=True)
-    _fsync_dir(folder)
+    fsync_dir(folder)
     return path
 
 
 def ensure_backup(secrets_path: Path, env: str, label: str) -> bool:
-    """Write the write-once backup of a connection already in items.json if it has none (a save that stopped
-    between the two writes). Returns True if it wrote one. No Plaid call."""
+    """Make sure a connection in items.json has a valid write-once backup: write it if missing (a save that stopped
+    between the two writes) and return True; return False if a matching one is there. A backup that can't be read
+    or holds another token or item is never replaced (write-once): BackupMismatchError, to be looked at by hand.
+    No Plaid call."""
     with _items_lock(secrets_path):
         entry = _read_items(secrets_path).get(env, {}).get(label)
         if entry is None:
             raise KeyError(f"No connection {env}/{label} in {ITEMS_FILE}.")
-        if _backup_path(secrets_path, env, label, entry["item_id"]).exists():
-            return False
-        _write_backup(secrets_path, env, label, entry)
-        return True
+        path = _backup_path(secrets_path, env, label, entry["item_id"])
+        if not path.exists():
+            _write_backup(secrets_path, env, label, entry)
+            return True
+        check_secure(path)
+        try:
+            backup = json.loads(path.read_text(encoding="utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise BackupMismatchError(f"{path.name} can't be read ({type(exc).__name__}); not replaced.") from exc
+        expected = (env, label, entry["access_token"], entry["item_id"])
+        if not isinstance(backup, dict) or tuple(backup.get(k) for k in ("env", "label", "access_token", "item_id")) != expected:
+            raise BackupMismatchError(f"{path.name} doesn't hold this connection's token and item; not replaced.")
+        return False
 
 
 def _now() -> str:
@@ -397,7 +401,7 @@ def save_item_safely(secrets_path: Path, env: str, label: str, *, access_token: 
             raise RuntimeError("read-back mismatch")
         return secrets_path / ITEMS_FILE
     except BaseException as first:  # noqa: BLE001 -- incl. KeyboardInterrupt: always try the emergency copy
-        stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        stamp = utc_stamp(dt.datetime.now(dt.timezone.utc))
         rescue = secrets_path / f"{RECOVERY_PREFIX}{env}-{label}-{stamp}-{secrets.token_hex(4)}.json"
         try:
             _write_new_private(rescue, {"env": env, "label": label, "access_token": access_token,
@@ -417,12 +421,8 @@ def save_item_safely(secrets_path: Path, env: str, label: str, *, access_token: 
 def _write_new_private(path: Path, data: dict) -> None:
     """Create a new file (600) that must not exist yet: never replaces an earlier file (O_EXCL)."""
     check_secure(path.parent, is_dir=True)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2)
-        f.flush()
-        os.fsync(f.fileno())
-    _fsync_dir(path.parent)
+    create_file(path, json.dumps(data, indent=2), 0o600)
+    fsync_dir(path.parent)
 
 
 def access_token_from(path: Path, env: str, label: str) -> str:
@@ -495,4 +495,4 @@ def pending_link(secrets_path: Path) -> dict | None:
 def clear_pending_link(secrets_path: Path) -> None:
     """Forget the pending Link session (link finished, or sign-in abandoned). Doing it when there is none is fine."""
     (secrets_path / PENDING_FILE).unlink(missing_ok=True)
-    _fsync_dir(secrets_path)
+    fsync_dir(secrets_path)

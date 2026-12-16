@@ -10,7 +10,7 @@ pytest.importorskip("plaid")  # bkfeed's optional dependency: pip install .[feed
 
 from plaid.core.api_error import ApiError  # noqa: E402
 
-from bkfeed import link, secret_store  # noqa: E402
+from bkfeed import link, plaid_api, secret_store  # noqa: E402
 
 WANTED = "ins_56"
 
@@ -118,7 +118,7 @@ def test_start_link_not_blocked_by_a_label_with_the_same_prefix(secrets):
                  {"env": "production", "label": "chase-2", "access_token": "a", "item_id": "i1"})
     private_file(secrets / "RECOVERY-production-chase-2-20261215T000000Z-ab12.json",
                  {"env": "production", "label": "chase-2", "access_token": "a", "item_id": "i1"})
-    assert secret_store.stored_anywhere(secrets, "production", "chase") == []
+    assert secret_store.token_locations(secrets, "production", "chase") == []
     link.start_link(secrets, "production", "chase", WANTED, client=fake_client())
 
 
@@ -149,7 +149,7 @@ def test_start_link_validates_target(secrets, env, label):
 def test_find_sign_in_looks_past_failed_attempts():
     client = fake_client([session("s1", exited=True),
                           session("s2", public_token="public-x", institution=(WANTED, "Chase"))])
-    sign_in, exited = link.find_sign_in(client, "link")
+    sign_in, exited = plaid_api.find_completed_session(client, "link", require_public_token=True)
     assert sign_in.public_token == "public-x" and sign_in.institution_id == WANTED
     assert exited == ["s1"]
 
@@ -157,7 +157,7 @@ def test_find_sign_in_looks_past_failed_attempts():
 def test_find_sign_in_reads_on_success():
     success = NS(public_token="public-y", metadata=NS(institution=NS(institution_id=WANTED, name="Chase")))
     s = NS(link_session_id="s1", results=None, on_success=success, exit=None, on_exit=None)
-    sign_in, _ = link.find_sign_in(fake_client([s]), "link")
+    sign_in, _ = plaid_api.find_completed_session(fake_client([s]), "link", require_public_token=True)
     assert sign_in.public_token == "public-y"
 
 
@@ -173,7 +173,7 @@ def test_wait_for_sign_in_survives_transient_errors():
             return NS(link_sessions=nxt[0])
 
     logs = []
-    sign_in = link.wait_for_sign_in(NS(link=Flaky()), "link", log=logs.append, sleep=no_sleep)
+    sign_in = plaid_api.wait_for_completed_session(NS(link=Flaky()), "link", require_public_token=True, log=logs.append, sleep=no_sleep)
     assert sign_in.link_session_id == "s2"
     assert any("retrying" in m for m in logs) and any("s1" in m for m in logs)
 
@@ -181,7 +181,7 @@ def test_wait_for_sign_in_survives_transient_errors():
 def test_wait_for_sign_in_times_out():
     ticks = iter(range(100))
     with pytest.raises(TimeoutError):
-        link.wait_for_sign_in(fake_client([]), "link", timeout_s=3, log=quiet, sleep=no_sleep,
+        plaid_api.wait_for_completed_session(fake_client([]), "link", require_public_token=True, timeout_s=3, log=quiet, sleep=no_sleep,
                               clock=lambda: next(ticks))
 
 
@@ -284,9 +284,9 @@ def test_link_sandbox_creates_once(secrets):
 
 
 def test_describe_error():
-    assert "INVALID_INPUT/INVALID_PUBLIC_TOKEN" in link.describe_error(api_error(400, "INVALID_INPUT",
+    assert "INVALID_INPUT/INVALID_PUBLIC_TOKEN" in plaid_api.describe_error(api_error(400, "INVALID_INPUT",
                                                                                  "INVALID_PUBLIC_TOKEN"))
-    assert link.describe_error(ValueError("x")) == "ValueError: x"
+    assert plaid_api.describe_error(ValueError("x")) == "ValueError: x"
 
 
 def test_cli_does_not_expose_linking():
@@ -420,6 +420,18 @@ def test_complete_link_resume_keeps_session_if_backup_still_fails(secrets, monke
     _drop_backups(secrets)
     secret_store.save_pending_link(secrets, "production", "chase", "link-1")
     monkeypatch.setattr(secret_store, "_write_backup", lambda *a, **k: (_ for _ in ()).throw(OSError("disk full")))
-    with pytest.raises(link.LinkError, match="backup could not be written"):
+    with pytest.raises(link.LinkError, match="backup is missing or not valid"):
+        link.complete_link(secrets, "production", "chase", WANTED, client=fake_client(), log=quiet, sleep=no_sleep)
+    assert secret_store.pending_link(secrets) is not None
+
+
+def test_complete_link_resume_keeps_session_if_backup_does_not_match(secrets):
+    secret_store.save_item(secrets, "production", "chase", access_token="access-sandbox-new", item_id="item-new")
+    backup = secrets / secret_store.BACKUP_DIR / "production-chase-item-new.json"
+    backup.chmod(0o600)
+    backup.write_text('{"env": "prod')  # damaged
+    backup.chmod(0o400)
+    secret_store.save_pending_link(secrets, "production", "chase", "link-1")
+    with pytest.raises(link.LinkError, match="backup is missing or not valid"):
         link.complete_link(secrets, "production", "chase", WANTED, client=fake_client(), log=quiet, sleep=no_sleep)
     assert secret_store.pending_link(secrets) is not None

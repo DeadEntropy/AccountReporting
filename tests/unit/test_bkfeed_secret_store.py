@@ -22,7 +22,7 @@ def secrets(tmp_path, monkeypatch):
     env.chmod(0o600)
     items = folder / "items.json"
     items.write_text(json.dumps({"sandbox": {"bank-a": {"access_token": FAKE_TOKEN, "item_id": "item-1",
-                                                        "institution": "Bank A", "cursor": "old"}}}))
+                                                        "institution": "Bank A"}}}))
     items.chmod(0o600)
     return folder
 
@@ -96,7 +96,7 @@ def test_token_store(secrets, tmp_path):
     with pytest.raises(KeyError, match="link it first"):
         secret_store.access_token(secrets, "sandbox", "bank-z")
     summary = secret_store.item_summary(secrets, "sandbox", "bank-a")
-    assert summary == {"item_id": "item-1", "institution": "Bank A"}  # no token, no cursor
+    assert summary == {"item_id": "item-1", "institution": "Bank A"}  # no token
     empty = tmp_path / "empty"
     empty.mkdir(mode=0o700)
     assert not secret_store.has_item(empty, "sandbox", "bank-a")
@@ -170,15 +170,15 @@ def test_restore_from_backup(secrets):
         secret_store.restore_from_backup(secrets, "production", "chase")
 
 
-def test_list_items_and_stored_anywhere_hide_tokens(secrets):
+def test_list_items_and_token_locations_hide_tokens(secrets):
     secret_store.save_item(secrets, "production", "chase", access_token="access-production-1", item_id="item-2")
     rows = secret_store.list_items(secrets)
     assert {(r["env"], r["label"], r["backup"]) for r in rows} == {("sandbox", "bank-a", False),
                                                                    ("production", "chase", True)}
     assert "access" not in json.dumps(rows)
-    assert secret_store.stored_anywhere(secrets, "production", "chase") == [
+    assert secret_store.token_locations(secrets, "production", "chase") == [
         "items.json", "token-backups/production-chase-item-2.json"]
-    assert secret_store.stored_anywhere(secrets, "production", "nope") == []
+    assert secret_store.token_locations(secrets, "production", "nope") == []
 
 
 def test_pending_link_round_trip(secrets):
@@ -227,7 +227,7 @@ def test_backup_folder_symlink_is_refused(secrets, tmp_path):
     with pytest.raises(secret_store.InsecureSecretsError, match="symlink"):
         secret_store.save_item(secrets, "production", "chase", access_token="access-production-1", item_id="item2")
     with pytest.raises(secret_store.InsecureSecretsError, match="symlink"):
-        secret_store.stored_anywhere(secrets, "production", "chase")
+        secret_store.token_locations(secrets, "production", "chase")
 
 
 def test_init_secrets_dir_refuses_symlink(secrets, tmp_path):
@@ -284,7 +284,7 @@ def test_unreadable_backup_counts_only_for_its_own_label(secrets):
     broken.write_text('{"env": "sand')  # cut short by a crash
     broken.chmod(0o400)
     assert secret_store.has_backup(secrets, "sandbox", "bank")  # not blocked by bank-b's broken file
-    assert secret_store.stored_anywhere(secrets, "sandbox", "bank-b") == ["token-backups/sandbox-bank-b-item2.json"]
+    assert secret_store.token_locations(secrets, "sandbox", "bank-b") == ["token-backups/sandbox-bank-b-item2.json"]
 
 
 def test_ensure_backup(secrets):
@@ -297,3 +297,17 @@ def test_ensure_backup(secrets):
     assert json.loads(backup.read_text())["access_token"] == "access-sandbox-1"
     with pytest.raises(KeyError):
         secret_store.ensure_backup(secrets, "sandbox", "nope")
+
+
+@pytest.mark.parametrize("content", ['{"env": "sand', json.dumps({"env": "sandbox", "label": "bank",
+                                                                   "access_token": "access-sandbox-OTHER",
+                                                                   "item_id": "item1"})])
+def test_ensure_backup_never_replaces_a_damaged_or_mismatched_backup(secrets, content):
+    secret_store.save_item(secrets, "sandbox", "bank", access_token="access-sandbox-1", item_id="item1")
+    backup = secrets / secret_store.BACKUP_DIR / "sandbox-bank-item1.json"
+    backup.chmod(0o600)
+    backup.write_text(content)
+    backup.chmod(0o400)
+    with pytest.raises(secret_store.BackupMismatchError, match="not replaced"):
+        secret_store.ensure_backup(secrets, "sandbox", "bank")
+    assert backup.read_text() == content

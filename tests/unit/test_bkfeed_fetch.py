@@ -11,7 +11,7 @@ pytest.importorskip("plaid")  # bkfeed's optional dependency: pip install .[feed
 from plaid import PlaidError  # noqa: E402
 from plaid.core.api_error import ApiError  # noqa: E402
 
-from bkfeed import cli, fetch, raw_files_handler, secret_store  # noqa: E402
+from bkfeed import cli, fetch, fetch_log, plaid_api, raw_files_handler, secret_store  # noqa: E402
 from bkfeed.config import Connection, Settings  # noqa: E402
 
 FAKE_TOKEN = "access-sandbox-00000000-test"
@@ -137,7 +137,7 @@ def test_other_plaid_error_writes_nothing(settings):
 
 
 def test_plaid_error_fields():
-    err = fetch.plaid_error(api_error("ITEM_LOGIN_REQUIRED"))
+    err = plaid_api.plaid_error(api_error("ITEM_LOGIN_REQUIRED"))
     assert err["error_code"] == "ITEM_LOGIN_REQUIRED" and err["request_id"] == "req-err"
 
 
@@ -157,13 +157,21 @@ def test_fetch_many_continues_after_a_failure(settings, monkeypatch):
     assert isinstance(results["bank-b"], fetch.FetchResult)
 
 
-def test_fetch_many_reports_missing_secret_per_connection(settings, monkeypatch):
+def test_fetch_many_stops_once_when_the_client_cannot_be_built(settings, monkeypatch):
     def refuse(path, env):
         raise secret_store.MissingSecretError("secret left out on purpose")
 
     monkeypatch.setattr(secret_store, "make_client", refuse)
-    results = fetch.fetch_many(settings, ["bank-a"])
-    assert isinstance(results[0][1], secret_store.MissingSecretError)
+    with pytest.raises(secret_store.MissingSecretError):
+        fetch.fetch_many(settings, ["bank-a", "bank-b"])
+    assert fetch_log.read(settings.plaid_path, settings.environment) == []  # no connection blamed for it
+
+
+def test_fetch_many_fetches_a_repeated_label_once(settings, monkeypatch):
+    client = FakeClient({None: [page(added=[txn("t1")])]})
+    monkeypatch.setattr(secret_store, "make_client", lambda path, env: client)
+    results = fetch.fetch_many(settings, ["bank-a", "bank-a"])
+    assert [label for label, _ in results] == ["bank-a"] and client.calls == [None]
 
 
 def test_fetch_alone_respects_lock(settings):
@@ -204,7 +212,7 @@ def test_cli_fetch_failure_exit_code(config_file, monkeypatch, capsys):
     monkeypatch.setattr(secret_store, "make_client", lambda path, env: client)
     monkeypatch.setattr(secret_store, "access_token", lambda path, env, label: FAKE_TOKEN)
     assert cli.main(["--config", str(config_file), "fetch", "bank-a"]) == 1
-    assert "FAILED bank-a: Plaid TRANSACTIONS_ERROR/ITEM_LOGIN_REQUIRED" in capsys.readouterr().err
+    assert "FAILED bank-a: HTTP 400 TRANSACTIONS_ERROR/ITEM_LOGIN_REQUIRED" in capsys.readouterr().err
 
 
 def test_cli_config_error(tmp_path, capsys):

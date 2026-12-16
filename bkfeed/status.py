@@ -6,16 +6,15 @@ lock, so it is safe to run at any time, also while a fetch is running.
 Per connection it combines:
 - the newest raw folder: time of the last successful fetch, and its `item_get.json` (Plaid's view of the connection:
   error, consent expiry, when Plaid last got data from the bank);
-- the fetch log (run_log.py): failed attempts, which write no folder.
+- the fetch log (fetch_log.py): failed attempts, which write no folder.
 """
 
 from __future__ import annotations
 
 import datetime as dt
-import json
 from dataclasses import asdict, dataclass
 
-from bkfeed import raw_files_handler, run_log
+from bkfeed import fetch_log, raw_files_handler
 from bkfeed.config import Settings
 
 # States, from the most to the least urgent. Only "ok" and "disabled" need nothing from you.
@@ -23,7 +22,7 @@ NEEDS_SIGN_IN = "needs sign-in"  # the bank ended the access: re-authenticate (u
 FAILING = "failing"  # the last fetch failed for another reason (often temporary: the next run retries)
 CONSENT_SOON = "consent expires soon"  # still working; re-authenticate before the date to avoid a gap
 STALE = "stale"  # no successful fetch for too long, though no failure was logged (the job isn't running?)
-NEVER = "never fetched"
+NEVER_FETCHED = "never fetched"
 DISABLED = "disabled"
 OK = "ok"
 HEALTHY = (OK, DISABLED)
@@ -50,7 +49,8 @@ class ConnectionStatus:
         return asdict(self)
 
 
-def _parse_time(value: str | None) -> dt.datetime | None:
+def parse_time(value: str | None) -> dt.datetime | None:
+    """An ISO time as Plaid and bkfeed write it ('Z' or an offset; UTC when none), or None if missing or invalid."""
     if not value:
         return None
     try:
@@ -60,38 +60,44 @@ def _parse_time(value: str | None) -> dt.datetime | None:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=dt.timezone.utc)
 
 
-def _read_json(path) -> dict:
+def _read_latest(latest) -> tuple[dict, dict, dict | None]:
+    """(manifest, /item/get response, None) of the newest fetch folder, or ({}, {}, an error) if its files can't be
+    read: a damaged folder makes the connection `failing`, it never stops `status`."""
+    if latest is None:
+        return {}, {}, None
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
+        return raw_files_handler.read_manifest(latest), raw_files_handler.read_item(latest), None
+    except (OSError, ValueError) as exc:
+        return {}, {}, {"error_type": "UnreadableFetch",
+                        "error_message": f"can't read fetch folder {latest.name} ({type(exc).__name__}); move it aside"}
 
 
 def connection_status(settings: Settings, label: str, log: list[dict], now: dt.datetime,
-                      command: str = "bkfeed") -> ConnectionStatus:
-    """Status of one connection from its raw folders and its fetch log entries. `command` starts the suggested
-    fix (e.g. 'bkfeed --env production'), so it runs against the same environment and settings."""
+                      command_prefix: str = "bkfeed") -> ConnectionStatus:
+    """Status of one connection from its raw folders and its fetch log entries. `command_prefix` starts the
+    suggested fix (e.g. 'bkfeed --env production'), so it runs against the same environment and settings."""
     env = settings.environment
     fetches = raw_files_handler.list_fetches(raw_files_handler.connection_dir(settings.plaid_path, env, label))
     latest = fetches[-1] if fetches else None
-    manifest = raw_files_handler.read_manifest(latest) if latest else {}
-    item_response = _read_json(latest / "item_get.json") if latest else {}
+    manifest, item_response, unreadable = _read_latest(latest)
     item = item_response.get("item") or {}
 
-    last_success = _parse_time(manifest.get("fetched_at"))
+    last_success = parse_time(manifest.get("fetched_at"))
     attempts = [e for e in log if e.get("label") == label]
     last_attempt = attempts[-1] if attempts else None
-    consent = _parse_time(item.get("consent_expiration_time"))
+    consent = parse_time(item.get("consent_expiration_time"))
     bank_updated = ((item_response.get("status") or {}).get("transactions") or {}).get("last_successful_update")
 
     # The error that matters: a failed attempt newer than the last success, else an error Plaid reported on the item.
     error = None
     if last_attempt and not last_attempt.get("ok"):
-        failed_at = _parse_time(last_attempt.get("time"))
+        failed_at = parse_time(last_attempt.get("time"))
         if last_success is None or (failed_at and failed_at >= last_success):
             error = last_attempt.get("error") or {}
     if error is None and item.get("error"):
         error = item["error"]
+    if error is None and unreadable:
+        error = unreadable
 
     def described(err: dict) -> str:
         code = err.get("error_code") or err.get("error_type") or "error"
@@ -101,17 +107,17 @@ def connection_status(settings: Settings, label: str, log: list[dict], now: dt.d
     if not settings.connections[label].enabled:
         state, detail = DISABLED, "enabled = false in bkconfig.ini"
     elif error is not None and error.get("error_code") in SIGN_IN_CODES:
-        state, detail = NEEDS_SIGN_IN, f"{error['error_code']} -> {command} reauth {label}"
+        state, detail = NEEDS_SIGN_IN, f"{error['error_code']} -> {command_prefix} reauth {label}"
     elif error is not None:
         state, detail = FAILING, described(error)
     elif consent is not None and consent <= now:
-        state, detail = NEEDS_SIGN_IN, f"consent expired {consent:%Y-%m-%d} -> {command} reauth {label}"
+        state, detail = NEEDS_SIGN_IN, f"consent expired {consent:%Y-%m-%d} -> {command_prefix} reauth {label}"
     elif latest is None:
-        state, detail = NEVER, "no successful fetch yet"
+        state, detail = NEVER_FETCHED, "no successful fetch yet"
     elif consent is not None and consent - now <= CONSENT_WARNING:
-        state, detail = CONSENT_SOON, f"consent expires {consent:%Y-%m-%d} -> {command} reauth {label} before then"
+        state, detail = CONSENT_SOON, f"consent expires {consent:%Y-%m-%d} -> {command_prefix} reauth {label} before then"
     elif last_success is None or now - last_success > STALE_AFTER:
-        state, detail = STALE, "no fetch for more than 2 days; is the daily job running?"
+        state, detail = STALE, f"no fetch for more than {STALE_AFTER.days} days; is the daily job running?"
     else:
         state, detail = OK, ""
 
@@ -128,8 +134,9 @@ def connection_status(settings: Settings, label: str, log: list[dict], now: dt.d
     )
 
 
-def status(settings: Settings, now: dt.datetime | None = None, command: str = "bkfeed") -> list[ConnectionStatus]:
+def status(settings: Settings, now: dt.datetime | None = None,
+           command_prefix: str = "bkfeed") -> list[ConnectionStatus]:
     """Status of every connection in bkconfig.ini, in the order they are configured."""
     now = now or dt.datetime.now(dt.timezone.utc)
-    log = run_log.read(settings.plaid_path, settings.environment)
-    return [connection_status(settings, label, log, now, command) for label in settings.connections]
+    log = fetch_log.read(settings.plaid_path, settings.environment)
+    return [connection_status(settings, label, log, now, command_prefix) for label in settings.connections]

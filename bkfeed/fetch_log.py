@@ -17,7 +17,7 @@ import json
 import os
 from pathlib import Path
 
-from bkfeed.raw_files_handler import TOKEN_MARKERS
+from bkfeed.raw_files_handler import contains_access_token
 
 LOG_FILE = "fetch_log.jsonl"
 
@@ -36,7 +36,7 @@ def append(plaid_path: Path, env: str, label: str, when: dt.datetime, *, folder:
     if error is not None:
         entry["error"] = error
     line = json.dumps(entry, ensure_ascii=False)
-    if any(marker in line for marker in TOKEN_MARKERS):  # an error message should never carry a token; if it does, drop it
+    if contains_access_token(line):  # an error message should never carry a token; if it does, drop it
         entry["error"] = {k: v for k, v in (error or {}).items() if k != "error_message"}
         entry["error"]["error_message"] = "<removed: contained an access token>"
         line = json.dumps(entry, ensure_ascii=False)

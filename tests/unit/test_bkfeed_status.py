@@ -1,4 +1,4 @@
-"""bkfeed.status, bkfeed.run_log and the fetch log written by bkfeed.fetch (offline, no real secrets)."""
+"""bkfeed.status, bkfeed.fetch_log and the fetch log written by bkfeed.fetch (offline, no real secrets)."""
 
 import datetime as dt
 import json
@@ -10,7 +10,7 @@ pytest.importorskip("plaid")  # bkfeed's optional dependency: pip install .[feed
 from plaid import PlaidError  # noqa: E402
 from plaid.core.api_error import ApiError  # noqa: E402
 
-from bkfeed import cli, fetch, raw_files_handler, run_log, secret_store, status  # noqa: E402
+from bkfeed import cli, fetch, fetch_log, raw_files_handler, secret_store, status  # noqa: E402
 from bkfeed.config import Connection, Settings  # noqa: E402
 
 NOW = dt.datetime(2026, 12, 16, 12, 0, 0, tzinfo=dt.timezone.utc)
@@ -39,7 +39,7 @@ def _fetched(settings, when, item=None, label="bank-a"):
 
 
 def _failed(settings, when, code="ITEM_LOGIN_REQUIRED", label="bank-a"):
-    run_log.append(settings.plaid_path, ENV, label, when,
+    fetch_log.append(settings.plaid_path, ENV, label, when,
                    error={"error_type": "ITEM_ERROR", "error_code": code, "error_message": "msg", "request_id": "r"})
 
 
@@ -49,7 +49,7 @@ def _state(settings, label="bank-a"):
 
 def test_never_fetched(settings):
     s = _state(settings)
-    assert (s.state, s.last_success, s.accounts) == (status.NEVER, None, None)
+    assert (s.state, s.last_success, s.accounts) == (status.NEVER_FETCHED, None, None)
 
 
 def test_disabled_needs_nothing(settings):
@@ -108,12 +108,12 @@ def test_consent_far_away_is_ok(settings):
 
 
 def test_run_log_skips_broken_lines_and_never_keeps_a_token(settings):
-    run_log.append(settings.plaid_path, ENV, "bank-a", NOW, error={"error_message": "bad access-production-123"})
-    with open(run_log.log_path(settings.plaid_path, ENV), "a") as f:
+    fetch_log.append(settings.plaid_path, ENV, "bank-a", NOW, error={"error_message": "bad access-production-123"})
+    with open(fetch_log.log_path(settings.plaid_path, ENV), "a") as f:
         f.write('{"cut short\n')
-    entries = run_log.read(settings.plaid_path, ENV)
+    entries = fetch_log.read(settings.plaid_path, ENV)
     assert len(entries) == 1
-    assert "access-production-" not in run_log.log_path(settings.plaid_path, ENV).read_text()
+    assert "access-production-" not in fetch_log.log_path(settings.plaid_path, ENV).read_text()
     assert entries[0]["ok"] is False
 
 
@@ -131,26 +131,29 @@ def test_fetch_many_logs_successes_and_failures(settings, monkeypatch):
     monkeypatch.setattr(fetch, "_fetch_unlocked", fake_fetch)
     monkeypatch.setattr(secret_store, "make_client", lambda path, env: object())
     fetch.fetch_many(settings, ["bank-a", "bank-b"])
-    entries = run_log.read(settings.plaid_path, ENV)
+    entries = fetch_log.read(settings.plaid_path, ENV)
     assert [(e["label"], e["ok"]) for e in entries] == [("bank-a", True), ("bank-b", False)]
     assert entries[0]["folder"] == "20261216T050000Z"
     assert entries[1]["error"]["error_code"] == "ITEM_LOGIN_REQUIRED"
 
 
-def test_failed_client_setup_is_logged(settings, monkeypatch):
+def test_failed_client_setup_is_not_logged(settings, monkeypatch):
     def no_secret(path, env):
         raise secret_store.MissingSecretError("PLAID_SECRET_PRODUCTION is missing")
 
     monkeypatch.setattr(secret_store, "make_client", no_secret)
-    fetch.fetch_many(settings, ["bank-a"])
-    [entry] = run_log.read(settings.plaid_path, ENV)
-    assert entry["error"] == {"error_type": "MissingSecretError", "error_message": "PLAID_SECRET_PRODUCTION is missing"}
+    with pytest.raises(secret_store.MissingSecretError):
+        fetch.fetch_many(settings, ["bank-a"])
+    with pytest.raises(secret_store.MissingSecretError):
+        fetch.fetch(settings, "bank-a")
+    assert fetch_log.read(settings.plaid_path, ENV) == []  # a setup problem: no connection is marked failing
+    assert _state(settings).state == status.NEVER_FETCHED
 
 
 def test_single_fetch_logs_failure_and_reraises(settings):
     with pytest.raises(fetch.FetchError):
-        fetch.fetch(settings, "off", now=NOW)
-    [entry] = run_log.read(settings.plaid_path, ENV)
+        fetch.fetch(settings, "off", client=object(), now=NOW)
+    [entry] = fetch_log.read(settings.plaid_path, ENV)
     assert (entry["label"], entry["ok"], entry["time"]) == ("off", False, "2026-12-16T12:00:00+00:00")
 
 
@@ -174,15 +177,15 @@ def test_cli_status_json(settings, monkeypatch, capsys):
     code, out = _run_cli(settings, monkeypatch, capsys, "--json")
     data = json.loads(out)
     assert code == 1  # bank-a was never fetched
-    assert [(d["label"], d["state"]) for d in data] == [("bank-a", status.NEVER), ("off", status.DISABLED)]
+    assert [(d["label"], d["state"]) for d in data] == [("bank-a", status.NEVER_FETCHED), ("off", status.DISABLED)]
 
 
 def test_run_log_record_after_a_cut_short_line_is_kept(settings):
-    path = run_log.log_path(settings.plaid_path, ENV)
+    path = fetch_log.log_path(settings.plaid_path, ENV)
     path.parent.mkdir(parents=True)
     path.write_bytes(b'{"time": "2026-12-16T05:00:00+00:00", "label": "bank-a", "ok": true}\n{"time": "x", "err\xc3')
-    assert run_log.append(settings.plaid_path, ENV, "bank-a", NOW, error={"error_code": "ITEM_LOGIN_REQUIRED"})
-    entries = run_log.read(settings.plaid_path, ENV)  # the broken UTF-8 fragment doesn't stop the reading
+    assert fetch_log.append(settings.plaid_path, ENV, "bank-a", NOW, error={"error_code": "ITEM_LOGIN_REQUIRED"})
+    entries = fetch_log.read(settings.plaid_path, ENV)  # the broken UTF-8 fragment doesn't stop the reading
     assert [e["ok"] for e in entries] == [True, False]
     assert entries[1]["error"]["error_code"] == "ITEM_LOGIN_REQUIRED"
 
@@ -190,11 +193,11 @@ def test_run_log_record_after_a_cut_short_line_is_kept(settings):
 def test_run_log_write_failure_is_reported_and_warned(settings, monkeypatch, caplog):
     settings.plaid_path.mkdir()
     (settings.plaid_path / ENV).write_text("not a folder")  # the log can't be created under it
-    assert run_log.append(settings.plaid_path, ENV, "bank-a", NOW, error={}) is False
+    assert fetch_log.append(settings.plaid_path, ENV, "bank-a", NOW, error={}) is False
     monkeypatch.setattr(secret_store, "make_client", lambda path, env: object())
     monkeypatch.setattr(fetch, "_fetch_unlocked", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
     with caplog.at_level("WARNING", logger="bkfeed"), pytest.raises(RuntimeError, match="boom"):
-        fetch._logged(settings, "bank-a", lambda: fetch._fetch_unlocked())
+        fetch._run_and_log_attempt(settings, "bank-a", lambda: fetch._fetch_unlocked())
     assert "Could not write the fetch log" in caplog.text
 
 
@@ -204,4 +207,21 @@ def test_cli_status_suggests_commands_in_the_same_context(settings, monkeypatch,
     assert "-> bkfeed reauth bank-a" in out
     monkeypatch.setattr(cli.config, "load", lambda path, env: settings)
     cli.main(["--config", "my dir/bk.ini", "--env", "production", "status"])
-    assert "-> bkfeed --config 'my dir/bk.ini' --env production reauth bank-a" in capsys.readouterr().out
+    assert "-> bkfeed '--config=my dir/bk.ini' --env production reauth bank-a" in capsys.readouterr().out
+
+
+def test_damaged_fetch_folder_is_failing_not_a_crash(settings, monkeypatch, capsys):
+    folder = _fetched(settings, NOW - dt.timedelta(hours=7))
+    (folder / raw_files_handler.MANIFEST).chmod(0o600)
+    (folder / raw_files_handler.MANIFEST).write_text('{"fetched_at": "2026-12')  # damaged
+    s = _state(settings)
+    assert s.state == status.FAILING and "can't read fetch folder" in s.detail
+    code, out = _run_cli(settings, monkeypatch, capsys)
+    assert code == 1 and "bank-a  failing" in out
+
+
+def test_suggested_config_path_starting_with_a_dash_stays_a_value(settings, monkeypatch, capsys):
+    _failed(settings, dt.datetime.now(dt.timezone.utc))
+    monkeypatch.setattr(cli.config, "load", lambda path, env: settings)
+    cli.main(["--config=-bank.ini", "status"])
+    assert "-> bkfeed --config=-bank.ini reauth bank-a" in capsys.readouterr().out

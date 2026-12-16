@@ -17,6 +17,14 @@ class ConfigError(RuntimeError):
     pass
 
 
+def validate_env_label(env: str, label: str) -> None:
+    """Refuse an unknown environment or a label that can't be a folder name (ValueError)."""
+    if env not in ENVIRONMENTS:
+        raise ValueError(f"environment must be one of {ENVIRONMENTS}, got {env!r}")
+    if not LABEL_PATTERN.match(label):
+        raise ValueError(f"Invalid connection label {label!r}: lowercase letters, digits and '-' only")
+
+
 @dataclass(frozen=True)
 class Connection:
     label: str
@@ -50,6 +58,7 @@ def load(config_file: str | Path | None = None, environment: str | None = None) 
         raise ConfigError(f"Invalid config file {path}: {exc}") from exc
 
     env = environment or parser.get("bkfeed", "environment", fallback="sandbox")
+
     if env not in ENVIRONMENTS:
         raise ConfigError(f"environment must be one of {ENVIRONMENTS}, got {env!r}")
 
@@ -58,8 +67,10 @@ def load(config_file: str | Path | None = None, environment: str | None = None) 
         if not section.startswith("connection:"):
             continue
         label = section.split(":", 1)[1].strip()
-        if not LABEL_PATTERN.match(label):
-            raise ConfigError(f"Invalid connection label {label!r}: lowercase letters, digits and '-' only")
+        try:
+            validate_env_label(env, label)
+        except ValueError as exc:
+            raise ConfigError(str(exc)) from exc
         if label in connections:
             raise ConfigError(f"Connection {label!r} is defined twice in {path}")
         try:

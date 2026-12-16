@@ -14,22 +14,19 @@ import sys
 from bkfeed import config
 
 
-def _describe_error(exc: Exception) -> str:
+def _describe_error(exc: BaseException) -> str:
+    """One line for any error (plaid_api.describe_error; plain when the optional Plaid package is missing)."""
     try:
-        from plaid.core.api_error import ApiError
-
-        from bkfeed.fetch import plaid_error
-    except ImportError:  # pragma: no cover
-        ApiError = ()  # noqa: N806
-    if ApiError and isinstance(exc, ApiError):
-        err = plaid_error(exc)
-        return (f"Plaid {err.get('error_type')}/{err.get('error_code')}: {err.get('error_message')} "
-                f"(request {err.get('request_id')})")
-    return f"{type(exc).__name__}: {exc}"
+        from bkfeed.plaid_api import describe_error
+    except ImportError:  # pragma: no cover -- bkfeed installed without its [feed] extra
+        return f"{type(exc).__name__}: {exc}"
+    return describe_error(exc)
 
 
-def _cmd_fetch(settings: config.Settings, labels: list[str]) -> int:
+def _cmd_fetch(settings: config.Settings, args: argparse.Namespace, command_prefix: str) -> int:
     from bkfeed import fetch
+
+    labels = args.labels
 
     if not labels and not settings.enabled_labels():
         print("No enabled connection in bkconfig.ini.", file=sys.stderr)
@@ -53,7 +50,7 @@ def _command_prefix(args: argparse.Namespace) -> str:
     """'bkfeed' plus the --config / --env given, so a suggested follow-up command runs in the same context."""
     parts = ["bkfeed"]
     if args.config:
-        parts.append(f"--config {shlex.quote(args.config)}")
+        parts.append(shlex.quote(f"--config={args.config}"))  # '=' keeps a path starting with '-' a value
     if args.env:
         parts.append(f"--env {args.env}")
     return " ".join(parts)
@@ -61,22 +58,22 @@ def _command_prefix(args: argparse.Namespace) -> str:
 
 def _short_time(value: str | None, now: dt.datetime) -> str:
     """'2026-12-15 20:39 UTC (5 h ago)' from an ISO time; '-' when missing."""
-    if not value:
+    from bkfeed.status import parse_time
+
+    when = parse_time(value)
+    if when is None:
         return "-"
-    when = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
-    if when.tzinfo is None:
-        when = when.replace(tzinfo=dt.timezone.utc)
     age = now - when
     ago = f"{age.days} d" if age.days >= 1 else f"{int(age.total_seconds() // 3600)} h"
     return f"{when.astimezone(dt.timezone.utc):%Y-%m-%d %H:%M} UTC ({ago} ago)"
 
 
-def _cmd_status(settings: config.Settings, as_json: bool, command: str) -> int:
+def _cmd_status(settings: config.Settings, args: argparse.Namespace, command_prefix: str) -> int:
     from bkfeed import status
 
     now = dt.datetime.now(dt.timezone.utc)
-    results = status.status(settings, now, command)
-    if as_json:
+    results = status.status(settings, now, command_prefix)
+    if args.json:
         print(json.dumps([r.to_dict() for r in results], indent=1))
     else:
         print(f"bkfeed status ({settings.environment}), from the files in {settings.plaid_path} (no Plaid call)")
@@ -92,10 +89,10 @@ def _cmd_status(settings: config.Settings, as_json: bool, command: str) -> int:
     return 0 if all(r.state in status.HEALTHY for r in results) else 1
 
 
-def _cmd_reauth(settings: config.Settings, label: str, command: str) -> int:
+def _cmd_reauth(settings: config.Settings, args: argparse.Namespace, command_prefix: str) -> int:
     from bkfeed import reauth
 
-    env = settings.environment
+    env, label = settings.environment, args.label
     session = reauth.start_reauth(settings.secrets_path, env, label)
     print(f"bkfeed reauth {env}/{label}: same connection, same token, no new slot.")
     print(f"Open this in a desktop browser within {session.expires_in_s // 60} min and sign in at the bank "
@@ -114,8 +111,11 @@ def _cmd_reauth(settings: config.Settings, label: str, command: str) -> int:
               f"{consent}. Check again in a few minutes with a fetch.", file=sys.stderr)
         return 1
     print(f"Repaired: {label} reports no error{consent}. The next fetch catches up "
-          f"(now: {command} fetch {label}).")
+          f"(now: {command_prefix} fetch {label}).")
     return 0
+
+
+COMMANDS = {"fetch": _cmd_fetch, "status": _cmd_status, "reauth": _cmd_reauth}
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -175,21 +175,12 @@ def main(argv: list[str] | None = None) -> int:
         print(f"bkfeed: {exc}", file=sys.stderr)
         return 2
 
-    if args.command == "fetch":
-        try:
-            return _cmd_fetch(settings, args.labels)
-        except Exception as exc:  # noqa: BLE001 -- lock or setup failure: report cleanly, no traceback with locals
-            print(f"bkfeed: {_describe_error(exc)}", file=sys.stderr)
-            return 1
-    if args.command == "status":
-        return _cmd_status(settings, args.json, _command_prefix(args))
-    if args.command == "reauth":
-        try:
-            return _cmd_reauth(settings, args.label, _command_prefix(args))
-        except Exception as exc:  # noqa: BLE001 -- report cleanly, no traceback with locals
-            print(f"bkfeed: {_describe_error(exc)}", file=sys.stderr)
-            return 1
-    return 2  # pragma: no cover -- argparse rejects unknown commands
+    handler = COMMANDS[args.command]
+    try:
+        return handler(settings, args, _command_prefix(args))
+    except Exception as exc:  # noqa: BLE001 -- lock, setup or file errors: one clean line, no traceback with locals
+        print(f"bkfeed: {_describe_error(exc)}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":  # pragma: no cover

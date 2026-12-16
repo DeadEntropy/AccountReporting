@@ -29,9 +29,19 @@ import os
 import shutil
 from pathlib import Path
 
-FOLDER_TIME_FORMAT = "%Y%m%dT%H%M%SZ"  # UTC; sorts in time order as plain text
+from bkfeed.fs_utils import create_file, fsync_dir, utc_stamp
+
+# The files of one fetch folder: this is the format bkanalysis reads.
+TRANSACTIONS_FILE = "transactions_sync.json"  # every /transactions/sync page of the fetch, verbatim, in order
+ACCOUNTS_FILE = "accounts_get.json"  # /accounts/get
+ITEM_FILE = "item_get.json"  # /item/get
 MANIFEST = "manifest.json"  # written last: a folder with a manifest is complete
 TOKEN_MARKERS = ("access-sandbox-", "access-development-", "access-production-")  # how Plaid access tokens start
+
+
+def contains_access_token(text: str) -> bool:
+    """Whether `text` holds something that looks like a Plaid access token (checked before anything is written)."""
+    return any(marker in text for marker in TOKEN_MARKERS)
 
 
 class FetchLockedError(RuntimeError):
@@ -57,6 +67,11 @@ def read_manifest(fetch_dir: Path) -> dict:
     return json.loads((fetch_dir / MANIFEST).read_text(encoding="utf-8"))
 
 
+def read_item(fetch_dir: Path) -> dict:
+    """The fetch's /item/get response: the connection's error, consent expiry and Plaid's update status."""
+    return json.loads((fetch_dir / ITEM_FILE).read_text(encoding="utf-8"))
+
+
 def latest_cursor(conn_dir: Path) -> str | None:
     """Cursor to continue from: the newest fetch's cursor_after, or None for a first (full) sync."""
     fetches = list_fetches(conn_dir)
@@ -68,26 +83,9 @@ def latest_cursor(conn_dir: Path) -> str | None:
 def _dumps(name: str, data) -> str:
     """JSON text of one file, refused if it contains anything that looks like an access token."""
     text = json.dumps(data, indent=1, ensure_ascii=False)
-    if any(marker in text for marker in TOKEN_MARKERS):  # belt and braces: Plaid responses never hold the token
+    if contains_access_token(text):  # belt and braces: Plaid responses never hold the token
         raise RuntimeError(f"Refusing to write {name}: it contains an access token.")
     return text
-
-
-def _write_file(path: Path, text: str) -> None:
-    """Create a new file ("x": fails if it exists) and force its content to disk before returning."""
-    with open(path, "x", encoding="utf-8") as f:
-        f.write(text)
-        f.flush()
-        os.fsync(f.fileno())
-
-
-def _fsync_dir(path: Path) -> None:
-    """Force a folder's entries (files created or renamed in it) to disk, so they survive a power cut."""
-    fd = os.open(path, os.O_RDONLY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
 
 
 def write_fetch_to_disk(conn_dir: Path, when: dt.datetime, files: dict[str, object], manifest: dict) -> Path:
@@ -101,7 +99,7 @@ def write_fetch_to_disk(conn_dir: Path, when: dt.datetime, files: dict[str, obje
     4. on any failure before the rename (Ctrl+C included), delete the temporary folder and re-raise.
     """
     conn_dir.mkdir(parents=True, exist_ok=True)
-    final = conn_dir / when.astimezone(dt.timezone.utc).strftime(FOLDER_TIME_FORMAT)
+    final = conn_dir / utc_stamp(when)
     if final.exists():
         raise FileExistsError(f"{final} already exists; fetches are never overwritten.")
     # Folder names are the replay order and pick the next cursor, so they must keep increasing. Refuse a fetch that
@@ -118,8 +116,8 @@ def write_fetch_to_disk(conn_dir: Path, when: dt.datetime, files: dict[str, obje
         texts = {name: _dumps(name, data) for name, data in files.items()}
         texts[MANIFEST] = _dumps(MANIFEST, manifest)  # manifest last: its presence marks a complete folder
         for name, text in texts.items():
-            _write_file(tmp / name, text)
-        _fsync_dir(tmp)
+            create_file(tmp / name, text)
+        fsync_dir(tmp)
         os.rename(tmp, final)  # atomic on the same filesystem: the folder appears complete, all at once
     except BaseException:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -127,7 +125,7 @@ def write_fetch_to_disk(conn_dir: Path, when: dt.datetime, files: dict[str, obje
     # Published: the folder is complete and in place. Syncing the parent only makes the rename durable sooner, so
     # a failure here must not report the fetch as failed (it would be stored but counted as "wrote nothing").
     with contextlib.suppress(OSError):
-        _fsync_dir(conn_dir)
+        fsync_dir(conn_dir)
     return final
 
 

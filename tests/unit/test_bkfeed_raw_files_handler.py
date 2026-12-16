@@ -83,13 +83,13 @@ def test_refuses_run_older_than_latest(tmp_path):
 
 
 def test_parent_sync_failure_after_publish_is_not_a_failure(tmp_path, monkeypatch):
-    real = raw_files_handler._fsync_dir
+    real = raw_files_handler.fsync_dir
 
     def flaky(path):
         if path == tmp_path:  # the parent sync, after the rename
             raise OSError("fsync failed")
         real(path)
 
-    monkeypatch.setattr(raw_files_handler, "_fsync_dir", flaky)
+    monkeypatch.setattr(raw_files_handler, "fsync_dir", flaky)
     folder = _write(tmp_path)
     assert raw_files_handler.list_fetches(tmp_path) == [folder]

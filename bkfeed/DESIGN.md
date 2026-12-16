@@ -47,12 +47,15 @@ The CLI is a thin layer; the logic lives in plain modules that the CLI, the sche
 bkfeed/
   __main__.py           python -m bkfeed → cli.main()
   cli.py                parse arguments, call one function, print the result. No logic
-  config.py             bkconfig.ini + path environment variables
+  config.py             bkconfig.ini + path environment variables; environment and label validation
+  plaid_api.py          shared Plaid pieces: API version, environments, error helpers, Hosted Link sessions
+                        (create, scan, poll). No secret: the client comes from secret_store.make_client
+  fs_utils.py           durable file writes (create + fsync, folder fsync), UTC timestamp format
   secret_store.py       secrets folder checks, token store, backups, recovery files, pending Link session
   link.py               check_institution(), start_link(), complete_link(), link_sandbox(): library only, see "Linking"
   fetch.py              fetch(label) → one raw folder
-  raw_files_handler.py  write (atomic) and read raw folders; newest cursor; fetch lock
-  run_log.py            fetch log: one line per connection per attempt, failures included
+  raw_files_handler.py  the raw file format (file names, write atomic, read); newest cursor; fetch lock
+  fetch_log.py          fetch log: one line per connection per attempt, failures included
   status.py             status(): health of each connection, from the stored files only
   reauth.py             start_reauth(), complete_reauth(): update mode for an existing connection
   daily.py              run_daily(): fetch every enabled connection, then the bkanalysis build
@@ -151,9 +154,13 @@ The proof of concept (outside this repo) had the working code: credentials loadi
   connection, then the `bkanalysis` build). Compose runs it with `restart: always`. Outbound only; no webhook.
 - **Missed runs:** if the server was off at 05:00, `serve` runs once at start-up when the last successful run is
   older than the last scheduled time.
-- **Manual**: `docker compose exec <service> bkfeed fetch [label…]` (or `status`, `list`) inside the running
+- **Manual**: `docker compose exec <service> bkfeed fetch [label…]` (or `status`, `reauth`) inside the running
   container; `bkfeed run-daily` runs the whole job now.
 - One run at a time (lock file). A failed connection doesn't stop the others.
+- A problem that stops every connection stops the run before any attempt and is **not** written to the fetch log:
+  the lock already taken (another fetch is running: nothing was attempted), or a Plaid client that can't be built
+  (e.g. production's secret left out on purpose). Otherwise `status` would mark every connection `failing` for
+  something that isn't about any of them. Duplicate labels on the command line are fetched once.
 
 ### Inputs
 
@@ -210,7 +217,7 @@ States, most urgent first:
 | State | When | What to do |
 |---|---|---|
 | `needs sign-in` | Last attempt (newer than the last success) or the item reports `ITEM_LOGIN_REQUIRED`, or the consent has expired | `reauth`: sign in at the bank (update mode, same connection, no slot) |
-| `failing` | Last attempt failed with another error | Usually temporary: the next run retries |
+| `failing` | Last attempt failed with another error, or the newest fetch folder can't be read | Usually temporary: the next run retries. A damaged folder: move it aside |
 | `consent expires soon` | Consent ends within 30 days | `reauth` before the date |
 | `never fetched` | No raw folder yet | |
 | `stale` | Last success more than 2 days ago, no failure logged | Is the daily job running? |

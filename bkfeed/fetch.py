@@ -14,8 +14,9 @@ from pathlib import Path
 import plaid
 from plaid.core.api_error import ApiError
 
-from bkfeed import raw_files_handler, run_log, secret_store
+from bkfeed import fetch_log, raw_files_handler, secret_store
 from bkfeed.config import Settings
+from bkfeed.plaid_api import API_VERSION, plaid_error
 
 PAGE_SIZE = 500
 MAX_PAGINATION_RESTARTS = 10
@@ -40,19 +41,9 @@ class FetchResult:
     first_sync: bool
 
 
-def _raw(model) -> dict:
+def _to_json(model) -> dict:
     """SDK model -> plain JSON-able dict, exactly as Plaid sent it."""
     return json.loads(model.json())
-
-
-def plaid_error(exc: ApiError) -> dict:
-    """error_code / error_type / error_message of a Plaid API error (the body is a model in SDK v48)."""
-    body = exc.body
-    if hasattr(body, "dict"):
-        body = body.dict()
-    if not isinstance(body, dict):
-        return {}
-    return {k: body.get(k) for k in ("error_type", "error_code", "error_message", "request_id")}
 
 
 def error_details(exc: Exception) -> dict:
@@ -62,13 +53,17 @@ def error_details(exc: Exception) -> dict:
     return {"error_type": type(exc).__name__, "error_message": str(exc)}
 
 
-def _logged(settings: Settings, label: str, attempt, now: dt.datetime | None = None) -> FetchResult:
-    """Run one fetch attempt and record its outcome in the fetch log (see run_log.py), then return or re-raise."""
+def _run_and_log_attempt(settings: Settings, label: str, attempt, now: dt.datetime | None = None) -> FetchResult:
+    """Run one connection's fetch attempt and record its outcome in the fetch log (see fetch_log.py), then return or
+    re-raise. Only per-connection outcomes are logged: a problem that stops every connection (the lock is taken, the
+    Plaid client can't be built, e.g. production's secret is left out on purpose) stops the run before any attempt,
+    so `status` doesn't blame each connection for it."""
     when = now or dt.datetime.now(dt.timezone.utc)
+
     def record(**outcome) -> None:
-        if not run_log.append(settings.plaid_path, settings.environment, label, when, **outcome):
+        if not fetch_log.append(settings.plaid_path, settings.environment, label, when, **outcome):
             log.warning("Could not write the fetch log (%s): `bkfeed status` won't know about this attempt.",
-                        run_log.log_path(settings.plaid_path, settings.environment))
+                        fetch_log.log_path(settings.plaid_path, settings.environment))
 
     try:
         result = attempt()
@@ -90,7 +85,7 @@ def _sync_pages(client, token: str, cursor: str | None) -> tuple[list[dict], str
                 if next_cursor:
                     kwargs["cursor"] = next_cursor
                 page = client.transactions.sync(**kwargs)
-                pages.append(_raw(page))
+                pages.append(_to_json(page))
                 next_cursor = page.next_cursor
                 if not page.has_more:
                     return pages, next_cursor
@@ -103,11 +98,12 @@ def _sync_pages(client, token: str, cursor: str | None) -> tuple[list[dict], str
 def fetch(settings: Settings, label: str, *, client=None, now: dt.datetime | None = None) -> FetchResult:
     """Pull everything new for one connection since its last run and write one raw folder (under the run lock)."""
     with raw_files_handler.fetch_lock(settings.plaid_path):
-        return _logged(settings, label, lambda: _fetch_unlocked(settings, label, client=client, now=now), now)
+        client = client or secret_store.make_client(settings.secrets_path, settings.environment)
+        return _run_and_log_attempt(settings, label, lambda: _fetch_unlocked(settings, label, client, now=now), now)
 
 
-def _fetch_unlocked(settings: Settings, label: str, *, client=None, now: dt.datetime | None = None) -> FetchResult:
-    """fetch() without taking the lock: the caller holds it."""
+def _fetch_unlocked(settings: Settings, label: str, client, *, now: dt.datetime | None = None) -> FetchResult:
+    """fetch() without taking the lock or logging: the caller does both."""
     conn = settings.connections.get(label)
     if conn is None:
         raise FetchError(f"Unknown connection {label!r}: add a [connection:{label}] section to bkconfig.ini.")
@@ -120,15 +116,11 @@ def _fetch_unlocked(settings: Settings, label: str, *, client=None, now: dt.date
     cursor_before = raw_files_handler.latest_cursor(conn_dir)
     started = now or dt.datetime.now(dt.timezone.utc)
 
-    client = client or secret_store.make_client(settings.secrets_path, env)
     token = secret_store.access_token(settings.secrets_path, env, label)
     # Three read-only calls: what changed since the cursor, current balances, connection status (errors, consent).
-    try:
-        pages, cursor_after = _sync_pages(client, token, cursor_before)
-        accounts = _raw(client.accounts.get(access_token=token))
-        item = _raw(client.item.get(access_token=token))
-    finally:
-        del token  # don't keep the token around longer than the calls need it
+    pages, cursor_after = _sync_pages(client, token, cursor_before)
+    accounts = _to_json(client.accounts.get(access_token=token))
+    item = _to_json(client.item.get(access_token=token))
 
     counts = {k: sum(len(p[k]) for p in pages) for k in ("added", "modified", "removed")}
     # Metadata saved with the fetch: enough to audit it and to continue from cursor_after next time.
@@ -149,13 +141,14 @@ def _fetch_unlocked(settings: Settings, label: str, *, client=None, now: dt.date
         ],
         "request_ids": [p.get("request_id") for p in pages] + [accounts.get("request_id"), item.get("request_id")],
         "plaid_python": getattr(plaid, "__version__", None),
-        "api_version": secret_store.API_VERSION,
+        "api_version": API_VERSION,
     }
     # Written even when nothing changed: the balances are new, and the folder proves the fetch happened.
     folder = raw_files_handler.write_fetch_to_disk(
         conn_dir,
         started,
-        {"transactions_sync.json": pages, "accounts_get.json": accounts, "item_get.json": item},
+        {raw_files_handler.TRANSACTIONS_FILE: pages, raw_files_handler.ACCOUNTS_FILE: accounts,
+         raw_files_handler.ITEM_FILE: item},
         manifest,
     )
     return FetchResult(
@@ -169,19 +162,16 @@ def _fetch_unlocked(settings: Settings, label: str, *, client=None, now: dt.date
 
 
 def fetch_many(settings: Settings, labels: list[str] | None = None) -> list[tuple[str, FetchResult | Exception]]:
-    """Fetch several connections (default: every enabled one) under the run lock. One failure doesn't stop the others."""
-    labels = labels or settings.enabled_labels()
+    """Fetch several connections (default: every enabled one; a label given twice is fetched once) under the run
+    lock. One connection's failure doesn't stop the others; a failure to build the Plaid client stops the run."""
+    labels = list(dict.fromkeys(labels or settings.enabled_labels()))
     results: list[tuple[str, FetchResult | Exception]] = []
     with raw_files_handler.fetch_lock(settings.plaid_path):
-        client = None
+        client = secret_store.make_client(settings.secrets_path, settings.environment)
         for label in labels:
-            def attempt(label=label):
-                nonlocal client
-                client = client or secret_store.make_client(settings.secrets_path, settings.environment)
-                return _fetch_unlocked(settings, label, client=client)
-
             try:
-                results.append((label, _logged(settings, label, attempt)))
+                results.append((label, _run_and_log_attempt(settings, label,
+                                                            lambda label=label: _fetch_unlocked(settings, label, client))))
             except Exception as exc:  # noqa: BLE001 -- reported per connection by the caller (and in the fetch log)
                 results.append((label, exc))
     return results
