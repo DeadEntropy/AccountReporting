@@ -59,7 +59,34 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+# Linking is deliberately not a command (see bkfeed/DESIGN.md, "Linking"): each link uses a Plaid Trial slot that is
+# never freed, so it is done by hand from a notebook with bkfeed.link. These names get an explanation, not argparse's
+# generic "invalid choice".
+LINK_COMMANDS = ("link", "resume-link")
+LINK_REFUSED = (
+    "bkfeed: '{command}' is not a command, on purpose. Linking a bank uses one of the Plaid Trial's connection "
+    "slots, and removing a connection never frees it, so it can't be started from the command line or a scheduled "
+    "job.\nLink from the notebook instead, with bkfeed.link: start_link() gives the sign-in URL, then complete_link() "
+    "saves the token (call it again to resume an interrupted link). See bkfeed/DESIGN.md, \"Linking\"."
+)
+
+
+def _requested_command(argv: list[str] | None) -> str | None:
+    """The command word, read the way the real parser would (skipping --config/--env and their values)."""
+    pre = argparse.ArgumentParser(add_help=False)
+    pre.add_argument("--config")
+    pre.add_argument("--env")
+    pre.add_argument("command", nargs="?")
+    pre.add_argument("rest", nargs=argparse.REMAINDER)
+    known, _ = pre.parse_known_args(argv)
+    return known.command
+
+
 def main(argv: list[str] | None = None) -> int:
+    command = _requested_command(argv)
+    if command in LINK_COMMANDS:
+        print(LINK_REFUSED.format(command=command), file=sys.stderr)
+        return 2
     args = build_parser().parse_args(argv)
     try:
         settings = config.load(args.config, args.env)
