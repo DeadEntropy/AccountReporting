@@ -66,8 +66,7 @@ LINK_COMMANDS = ("link", "resume-link")
 LINK_REFUSED = (
     "bkfeed: '{command}' is not a command, on purpose. Linking a bank uses one of the Plaid Trial's connection "
     "slots, and removing a connection never frees it, so it can't be started from the command line or a scheduled "
-    "job.\nLink from the notebook instead, with bkfeed.link: start_link() gives the sign-in URL, then complete_link() "
-    "saves the token (call it again to resume an interrupted link). See bkfeed/DESIGN.md, \"Linking\"."
+    "job."
 )
 
 

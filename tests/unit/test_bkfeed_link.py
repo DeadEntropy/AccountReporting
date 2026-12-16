@@ -383,7 +383,7 @@ def test_cli_link_gets_a_clear_refusal(argv, capsys):
 
     assert cli.main(argv) == 2
     err = capsys.readouterr().err
-    assert "not a command, on purpose" in err and "bkfeed.link" in err and "start_link()" in err
+    assert "not a command, on purpose" in err and "never frees it" in err
 
 
 def test_cli_label_named_link_is_still_a_fetch_label():
