@@ -215,7 +215,7 @@ def test_damaged_fetch_folder_is_failing_not_a_crash(settings, monkeypatch, caps
     (folder / raw_files_handler.MANIFEST).chmod(0o600)
     (folder / raw_files_handler.MANIFEST).write_text('{"fetched_at": "2026-12')  # damaged
     s = _state(settings)
-    assert s.state == status.FAILING and "can't read fetch folder" in s.detail
+    assert s.state == status.FAILING and "can't be read" in s.detail
     code, out = _run_cli(settings, monkeypatch, capsys)
     assert code == 1 and "bank-a  failing" in out
 
@@ -225,3 +225,34 @@ def test_suggested_config_path_starting_with_a_dash_stays_a_value(settings, monk
     monkeypatch.setattr(cli.config, "load", lambda path, env: settings)
     cli.main(["--config=-bank.ini", "status"])
     assert "-> bkfeed --config=-bank.ini reauth bank-a" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("manifest, item", [("null", None), (None, '{"item": [], "status": null}'),
+                                            ('{"fetched_at": "2026-12-16T05:00:00+00:00", "accounts": 3}', None)])
+def test_wrong_shape_fetch_files_are_failing_not_a_crash(settings, manifest, item):
+    folder = _fetched(settings, NOW - dt.timedelta(hours=7))
+    for name, text in ((raw_files_handler.MANIFEST, manifest), (raw_files_handler.ITEM_FILE, item)):
+        if text is not None:
+            (folder / name).chmod(0o600)
+            (folder / name).write_text(text)
+    s = _state(settings)
+    assert s.state == status.FAILING and "wrong shape" in s.detail
+
+
+def test_newest_logged_folder_without_manifest_is_failing(settings):
+    _fetched(settings, NOW - dt.timedelta(days=1))
+    newest = _fetched(settings, NOW - dt.timedelta(hours=7))
+    fetch_log.append(settings.plaid_path, ENV, "bank-a", NOW - dt.timedelta(hours=7), folder=newest)
+    (newest / raw_files_handler.MANIFEST).unlink()  # the previous folder would otherwise look current
+    s = _state(settings)
+    assert s.state == status.FAILING and newest.name in s.detail and "no manifest" in s.detail
+
+
+def test_fetch_log_refuses_a_symlink(settings, tmp_path):
+    target = tmp_path / "elsewhere.json"
+    target.write_text("{}")
+    path = fetch_log.log_path(settings.plaid_path, ENV)
+    path.parent.mkdir(parents=True)
+    path.symlink_to(target)
+    assert fetch_log.append(settings.plaid_path, ENV, "bank-a", NOW, error={}) is False
+    assert target.read_text() == "{}"

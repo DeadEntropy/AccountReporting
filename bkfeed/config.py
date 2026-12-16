@@ -21,7 +21,7 @@ def validate_env_label(env: str, label: str) -> None:
     """Refuse an unknown environment or a label that can't be a folder name (ValueError)."""
     if env not in ENVIRONMENTS:
         raise ValueError(f"environment must be one of {ENVIRONMENTS}, got {env!r}")
-    if not LABEL_PATTERN.match(label):
+    if not LABEL_PATTERN.fullmatch(label):  # match() would accept a trailing newline
         raise ValueError(f"Invalid connection label {label!r}: lowercase letters, digits and '-' only")
 
 

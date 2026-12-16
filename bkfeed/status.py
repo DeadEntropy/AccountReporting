@@ -51,7 +51,7 @@ class ConnectionStatus:
 
 def parse_time(value: str | None) -> dt.datetime | None:
     """An ISO time as Plaid and bkfeed write it ('Z' or an offset; UTC when none), or None if missing or invalid."""
-    if not value:
+    if not value or not isinstance(value, str):
         return None
     try:
         parsed = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
@@ -60,16 +60,40 @@ def parse_time(value: str | None) -> dt.datetime | None:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=dt.timezone.utc)
 
 
-def _read_latest(latest) -> tuple[dict, dict, dict | None]:
-    """(manifest, /item/get response, None) of the newest fetch folder, or ({}, {}, an error) if its files can't be
-    read: a damaged folder makes the connection `failing`, it never stops `status`."""
+def _is(value, kind) -> bool:
+    """`value` is missing (None) or of type `kind`."""
+    return value is None or isinstance(value, kind)
+
+
+def _well_formed(manifest, item_response) -> bool:
+    """The fields status reads have the types fetch writes (valid JSON can still be the wrong shape, e.g. null)."""
+    if not isinstance(manifest, dict) or not isinstance(item_response, dict):
+        return False
+    item, plaid_status = item_response.get("item"), item_response.get("status")
+    return (_is(manifest.get("accounts"), list) and _is(item, dict) and _is(plaid_status, dict)
+            and _is((item or {}).get("error"), dict) and _is((plaid_status or {}).get("transactions"), dict))
+
+
+def _damaged(name: str, why: str) -> dict:
+    return {"error_type": "UnreadableFetch", "error_message": f"fetch folder {name} {why}; move it aside"}
+
+
+def _read_latest(latest, last_logged_folder: str | None) -> tuple[dict, dict, dict | None]:
+    """(manifest, /item/get response, None) of the newest fetch folder, or ({}, {}, an error) if it is damaged: its
+    files can't be read or have the wrong shape, or the newest folder the fetch log reports as written is gone or
+    lost its manifest (list_fetches skips it, so the previous folder would otherwise look current). A damaged folder
+    makes the connection `failing`; it never stops `status`."""
+    if last_logged_folder and (latest is None or last_logged_folder > latest.name):
+        return {}, {}, _damaged(last_logged_folder, "was written but is missing or has no manifest")
     if latest is None:
         return {}, {}, None
     try:
-        return raw_files_handler.read_manifest(latest), raw_files_handler.read_item(latest), None
+        manifest, item_response = raw_files_handler.read_manifest(latest), raw_files_handler.read_item(latest)
     except (OSError, ValueError) as exc:
-        return {}, {}, {"error_type": "UnreadableFetch",
-                        "error_message": f"can't read fetch folder {latest.name} ({type(exc).__name__}); move it aside"}
+        return {}, {}, _damaged(latest.name, f"can't be read ({type(exc).__name__})")
+    if not _well_formed(manifest, item_response):
+        return {}, {}, _damaged(latest.name, "has files of the wrong shape")
+    return manifest, item_response, None
 
 
 def connection_status(settings: Settings, label: str, log: list[dict], now: dt.datetime,
@@ -79,12 +103,13 @@ def connection_status(settings: Settings, label: str, log: list[dict], now: dt.d
     env = settings.environment
     fetches = raw_files_handler.list_fetches(raw_files_handler.connection_dir(settings.plaid_path, env, label))
     latest = fetches[-1] if fetches else None
-    manifest, item_response, unreadable = _read_latest(latest)
+    attempts = [e for e in log if e.get("label") == label]
+    last_attempt = attempts[-1] if attempts else None
+    logged_folders = [e.get("folder") for e in attempts if e.get("ok") and isinstance(e.get("folder"), str)]
+    manifest, item_response, unreadable = _read_latest(latest, logged_folders[-1] if logged_folders else None)
     item = item_response.get("item") or {}
 
     last_success = parse_time(manifest.get("fetched_at"))
-    attempts = [e for e in log if e.get("label") == label]
-    last_attempt = attempts[-1] if attempts else None
     consent = parse_time(item.get("consent_expiration_time"))
     bank_updated = ((item_response.get("status") or {}).get("transactions") or {}).get("last_successful_update")
 
@@ -94,6 +119,8 @@ def connection_status(settings: Settings, label: str, log: list[dict], now: dt.d
         failed_at = parse_time(last_attempt.get("time"))
         if last_success is None or (failed_at and failed_at >= last_success):
             error = last_attempt.get("error") or {}
+            if not isinstance(error, dict):
+                error = {"error_message": str(error)}
     if error is None and item.get("error"):
         error = item["error"]
     if error is None and unreadable:

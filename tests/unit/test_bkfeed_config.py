@@ -108,3 +108,8 @@ def test_percent_sign_is_plain_text(tmp_path):
     config_file = tmp_path / "bk.ini"
     config_file.write_text("[connection:chase]\ninstitution_id = ins_%56\nenabled = true\n")
     assert config.load(config_file).connections["chase"].institution_id == "ins_%56"
+
+
+def test_label_with_a_trailing_newline_is_refused():
+    with pytest.raises(ValueError, match="Invalid connection label"):
+        config.validate_env_label("sandbox", "bank\n")

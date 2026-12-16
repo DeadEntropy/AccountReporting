@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import os
+import secrets
 from pathlib import Path
 
 TIMESTAMP_FORMAT = "%Y%m%dT%H%M%SZ"  # UTC; sorts in time order as plain text (fetch folders, recovery files)
@@ -21,6 +22,19 @@ def fsync_dir(path: Path) -> None:
         os.fsync(fd)
     finally:
         os.close(fd)
+
+
+def publish_new_file(path: Path, text: str, mode: int) -> None:
+    """Create `path` complete or not at all, and never replace an existing file: written under a hidden temporary
+    name in the same folder, then published with a hard link (which, unlike a rename, fails if `path` exists). A
+    crash or Ctrl+C can leave only a hidden temporary file, never a half-written `path`."""
+    tmp = path.with_name(f".{path.name}.{secrets.token_hex(4)}.tmp")
+    try:
+        create_file(tmp, text, mode)
+        os.link(tmp, path)  # FileExistsError if path exists: never replaced
+    finally:
+        tmp.unlink(missing_ok=True)
+    fsync_dir(path.parent)
 
 
 def create_file(path: Path, text: str, mode: int = 0o644) -> None:

@@ -44,7 +44,8 @@ def append(plaid_path: Path, env: str, label: str, when: dt.datetime, *, folder:
     path = log_path(plaid_path, env)
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        fd = os.open(path, os.O_RDWR | os.O_APPEND | os.O_CREAT, 0o644)
+        # O_NOFOLLOW: a symlink planted at this path (the share is writable by others) can't redirect the append
+        fd = os.open(path, os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o644)
         try:
             # A write cut short earlier may have left a line without its newline: start on a fresh line, so this
             # record is never glued to (and discarded with) that fragment.

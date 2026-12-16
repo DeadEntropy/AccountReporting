@@ -43,7 +43,7 @@ from dotenv import dotenv_values
 from plaid import Plaid
 
 from bkfeed.config import ENVIRONMENTS
-from bkfeed.file_utils import create_file, fsync_dir, utc_stamp
+from bkfeed.file_utils import fsync_dir, publish_new_file, utc_stamp
 from bkfeed.plaid_utils import API_VERSION, PLAID_ENVIRONMENTS
 
 SECRET_KEYS = {env: f"PLAID_SECRET_{env.upper()}" for env in ENVIRONMENTS}  # PLAID_SECRET_SANDBOX, ..._PRODUCTION
@@ -332,20 +332,21 @@ def _write_backup(secrets_path: Path, env: str, label: str, entry: dict) -> Path
     """Write-once copy of a new token: its own read-only file (400), never opened for writing again, so later bugs
     in items.json cannot reach it. Written complete under a hidden temporary name, then published with a hard link,
     which (unlike a rename) refuses to replace an existing backup: a crash never leaves a half-written backup."""
+    _checked_backup_dir(secrets_path, create=True)
+    path = _backup_path(secrets_path, env, label, entry["item_id"])
+    publish_new_file(path, json.dumps({"env": env, "label": label, **entry}, indent=2), 0o400)
+    return path
+
+
+def _checked_backup_dir(secrets_path: Path, *, create: bool = False) -> Path:
+    """The backups folder, refused if it is a symlink or not owner-only (it could point somewhere others can write)."""
     folder = secrets_path / BACKUP_DIR
     if folder.is_symlink():
         raise InsecureSecretsError(f"{folder} is a symlink; refusing.")
-    folder.mkdir(mode=0o700, exist_ok=True)
+    if create:
+        folder.mkdir(mode=0o700, exist_ok=True)
     check_secure(folder, is_dir=True)
-    path = _backup_path(secrets_path, env, label, entry["item_id"])
-    tmp = folder / f".{path.name}.{secrets.token_hex(4)}.tmp"
-    try:
-        create_file(tmp, json.dumps({"env": env, "label": label, **entry}, indent=2), 0o400)
-        os.link(tmp, path)  # FileExistsError if a backup is already there: never replaced
-    finally:
-        tmp.unlink(missing_ok=True)
-    fsync_dir(folder)
-    return path
+    return folder
 
 
 def ensure_backup(secrets_path: Path, env: str, label: str) -> bool:
@@ -361,6 +362,7 @@ def ensure_backup(secrets_path: Path, env: str, label: str) -> bool:
         if not path.exists():
             _write_backup(secrets_path, env, label, entry)
             return True
+        _checked_backup_dir(secrets_path)
         check_secure(path)
         try:
             backup = json.loads(path.read_text(encoding="utf-8"))
@@ -419,10 +421,9 @@ def save_item_safely(secrets_path: Path, env: str, label: str, *, access_token: 
 
 
 def _write_new_private(path: Path, data: dict) -> None:
-    """Create a new file (600) that must not exist yet: never replaces an earlier file (O_EXCL)."""
+    """Create a new file (600), complete or not at all, that must not exist yet: never replaces an earlier file."""
     check_secure(path.parent, is_dir=True)
-    create_file(path, json.dumps(data, indent=2), 0o600)
-    fsync_dir(path.parent)
+    publish_new_file(path, json.dumps(data, indent=2), 0o600)
 
 
 def access_token_from(path: Path, env: str, label: str) -> str:

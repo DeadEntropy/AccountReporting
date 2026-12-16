@@ -311,3 +311,29 @@ def test_ensure_backup_never_replaces_a_damaged_or_mismatched_backup(secrets, co
     with pytest.raises(secret_store.BackupMismatchError, match="not replaced"):
         secret_store.ensure_backup(secrets, "sandbox", "bank")
     assert backup.read_text() == content
+
+
+def test_ensure_backup_refuses_a_symlinked_backup_folder(secrets, tmp_path):
+    secret_store.save_item(secrets, "sandbox", "bank", access_token="access-sandbox-1", item_id="item1")
+    folder = secrets / secret_store.BACKUP_DIR
+    outside = tmp_path / "outside"
+    folder.rename(outside)
+    folder.symlink_to(outside)
+    with pytest.raises(secret_store.InsecureSecretsError, match="symlink"):
+        secret_store.ensure_backup(secrets, "sandbox", "bank")
+
+
+def test_interrupted_recovery_write_leaves_no_partial_file(secrets, monkeypatch):
+    from bkfeed import file_utils
+
+    real_create = file_utils.create_file
+
+    def interrupted(path, text, mode):
+        real_create(path, text[:10], mode)  # the temporary file is cut short...
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(secret_store, "save_item", lambda *a, **k: (_ for _ in ()).throw(OSError("disk full")))
+    monkeypatch.setattr(file_utils, "create_file", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        secret_store.save_item_safely(secrets, "sandbox", "bank", access_token="access-sandbox-1", item_id="item1")
+    assert not list(secrets.glob("RECOVERY-*")) and not list(secrets.glob(".RECOVERY-*"))  # ...and removed
