@@ -93,3 +93,16 @@ def test_malformed_config_is_a_config_error(tmp_path, text, match):
     path.write_text(text)
     with pytest.raises(config.ConfigError, match=match):
         config.load(path)
+
+
+def test_duplicate_label_after_normalisation_is_refused(tmp_path):
+    ini = tmp_path / "bk.ini"
+    ini.write_text("[connection:chase]\ninstitution_id = ins_56\n[connection: chase ]\nenabled = false\n")
+    with pytest.raises(config.ConfigError, match="defined twice"):
+        config.load(ini)
+
+
+def test_percent_sign_is_plain_text(tmp_path):
+    ini = tmp_path / "bk.ini"
+    ini.write_text("[connection:chase]\ninstitution_id = ins_%56\nenabled = true\n")
+    assert config.load(ini).connections["chase"].institution_id == "ins_%56"

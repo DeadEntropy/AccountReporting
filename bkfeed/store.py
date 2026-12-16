@@ -20,9 +20,12 @@ Rules:
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
+import fcntl
 import json
 import os
+import secrets
 import stat
 from pathlib import Path
 
@@ -36,7 +39,9 @@ NETWORK_FS = {"nfs", "nfs4", "cifs", "smb3", "smbfs", "fuse.sshfs", "9p"}
 ITEMS_FILE = "items.json"
 BACKUP_DIR = "token-backups"
 PENDING_FILE = "pending_link.json"
+LOCK_FILE = ".items.lock"
 RECOVERY_PREFIX = "RECOVERY-"
+
 ENV_TEMPLATE = (
     "# Plaid credentials: https://dashboard.plaid.com/developers/keys\n"
     "# Local disk only. Never copy this file onto a network share, into a repo or a chat.\n"
@@ -101,8 +106,11 @@ def check_secure(path: Path, *, is_dir: bool = False) -> None:
 
 def init_secrets_dir(secrets_path: Path) -> None:
     """Create the secrets folder (700) and an empty `.env` template (600) if missing. Never overwrites."""
+    if secrets_path.is_symlink():
+        raise InsecureSecretsError(f"{secrets_path} is a symlink; refusing.")
     secrets_path.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(secrets_path, 0o700)
+    check_secure(secrets_path, is_dir=True)
     try:
         fd = os.open(secrets_path / ".env", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     except FileExistsError:
@@ -194,13 +202,38 @@ def list_items(secrets_path: Path) -> list[dict]:
     ]
 
 
+def _files_for(folder: Path, prefix: str, env: str, label: str) -> list[Path]:
+    """Files in `folder` named `<prefix>...json` whose content says env/label. A name prefix alone is not enough:
+    label "bank" would also match the files of "bank-a"."""
+    if folder.is_symlink():
+        raise InsecureSecretsError(f"{folder} is a symlink; refusing.")
+    if not folder.is_dir():
+        return []
+    check_secure(folder, is_dir=True)
+    found = []
+    for p in sorted(folder.glob(f"{prefix}*.json")):
+        check_secure(p)
+        data = json.loads(p.read_text(encoding="utf-8"))
+        if (data.get("env"), data.get("label")) == (env, label):
+            found.append(p)
+    return found
+
+
+def _backups(secrets_path: Path, env: str, label: str) -> list[Path]:
+    return _files_for(secrets_path / BACKUP_DIR, f"{env}-{label}-", env, label)
+
+
+def _recoveries(secrets_path: Path, env: str, label: str) -> list[Path]:
+    return _files_for(secrets_path, f"{RECOVERY_PREFIX}{env}-{label}-", env, label)
+
+
 def stored_anywhere(secrets_path: Path, env: str, label: str) -> list[str]:
     """Where a token for env/label is already kept: items.json, a backup, a recovery file. Empty = never linked."""
     found = []
     if has_item(secrets_path, env, label):
         found.append(ITEMS_FILE)
-    found += [f"{BACKUP_DIR}/{p.name}" for p in sorted((secrets_path / BACKUP_DIR).glob(f"{env}-{label}-*.json"))]
-    found += [p.name for p in sorted(secrets_path.glob(f"{RECOVERY_PREFIX}{env}-{label}-*.json"))]
+    found += [f"{BACKUP_DIR}/{p.name}" for p in _backups(secrets_path, env, label)]
+    found += [p.name for p in _recoveries(secrets_path, env, label)]
     return found
 
 
@@ -229,6 +262,18 @@ def _write_private(path: Path, data: dict) -> None:
     _fsync_dir(path.parent)
 
 
+@contextlib.contextmanager
+def _items_lock(secrets_path: Path):
+    """Exclusive lock around every read-modify-write of items.json, so concurrent saves can't lose an addition."""
+    check_secure(secrets_path, is_dir=True)
+    fd = os.open(secrets_path / LOCK_FILE, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
 def _tokens(data: dict) -> dict[tuple[str, str], str]:
     return {(env, label): v["access_token"] for env, items in data.items() for label, v in items.items()}
 
@@ -250,8 +295,10 @@ def _write_backup(secrets_path: Path, env: str, label: str, entry: dict) -> Path
     """Write-once copy of a new token: its own read-only file (400), created with O_EXCL and never opened for
     writing again, so later bugs in items.json cannot reach it."""
     folder = secrets_path / BACKUP_DIR
+    if folder.is_symlink():
+        raise InsecureSecretsError(f"{folder} is a symlink; refusing.")
     folder.mkdir(mode=0o700, exist_ok=True)
-    os.chmod(folder, 0o700)
+    check_secure(folder, is_dir=True)
     path = _backup_path(secrets_path, env, label, entry["item_id"])
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o400)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
@@ -269,13 +316,14 @@ def _now() -> str:
 def save_item(secrets_path: Path, env: str, label: str, *, access_token: str, item_id: str,
               institution: str | None = None) -> None:
     """Add a connection to items.json, then write its read-only backup. Refuses an existing label."""
-    data = _read_items(secrets_path)
-    if label in data.get(env, {}):
-        raise RuntimeError(f"A connection {env}/{label} already exists; refusing to overwrite its token.")
-    entry = {"access_token": access_token, "item_id": item_id, "institution": institution, "created_at": _now()}
-    data.setdefault(env, {})[label] = entry
-    _write_items(secrets_path, data)
-    _write_backup(secrets_path, env, label, entry)
+    with _items_lock(secrets_path):
+        data = _read_items(secrets_path)
+        if label in data.get(env, {}):
+            raise RuntimeError(f"A connection {env}/{label} already exists; refusing to overwrite its token.")
+        entry = {"access_token": access_token, "item_id": item_id, "institution": institution, "created_at": _now()}
+        data.setdefault(env, {})[label] = entry
+        _write_items(secrets_path, data)
+        _write_backup(secrets_path, env, label, entry)
 
 
 def save_item_safely(secrets_path: Path, env: str, label: str, *, access_token: str, item_id: str,
@@ -290,10 +338,11 @@ def save_item_safely(secrets_path: Path, env: str, label: str, *, access_token: 
         return secrets_path / ITEMS_FILE
     except BaseException as first:  # noqa: BLE001 -- incl. KeyboardInterrupt: always try the emergency copy
         stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-        rescue = secrets_path / f"{RECOVERY_PREFIX}{env}-{label}-{stamp}.json"
+        rescue = secrets_path / f"{RECOVERY_PREFIX}{env}-{label}-{stamp}-{secrets.token_hex(4)}.json"
         try:
-            _write_private(rescue, {"env": env, "label": label, "access_token": access_token, "item_id": item_id,
-                                    "institution": institution, "created_at": _now(), "error": repr(first)})
+            _write_new_private(rescue, {"env": env, "label": label, "access_token": access_token,
+                                        "item_id": item_id, "institution": institution, "created_at": _now(),
+                                        "error": repr(first)})
         except Exception as second:  # noqa: BLE001
             raise TokenNotSavedError(
                 f"Could not save the access token ({first!r}, then {second!r}). Keep this exception: its "
@@ -305,25 +354,45 @@ def save_item_safely(secrets_path: Path, env: str, label: str, *, access_token: 
         return rescue
 
 
+def _write_new_private(path: Path, data: dict) -> None:
+    """Create a new file (600) that must not exist yet: never replaces an earlier file (O_EXCL)."""
+    check_secure(path.parent, is_dir=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2)
+        f.flush()
+        os.fsync(f.fileno())
+    _fsync_dir(path.parent)
+
+
 def access_token_from(path: Path, env: str, label: str) -> str:
-    """Token read from a given items-format file (items.json); for read-back checks."""
+    """Token read back from a file that holds it: items.json ({env: {label: {...}}}) or a RECOVERY file."""
+    check_secure(path.parent, is_dir=True)
     check_secure(path)
-    return json.loads(path.read_text(encoding="utf-8"))[env][label]["access_token"]
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if path.name == ITEMS_FILE:
+        return data[env][label]["access_token"]
+    if (data.get("env"), data.get("label")) != (env, label):
+        raise RuntimeError(f"{path.name} is not for {env}/{label}.")
+    return data["access_token"]
 
 
 def restore_from_backup(secrets_path: Path, env: str, label: str) -> None:
     """Put a token back into items.json from its write-once backup (only if items.json lacks it)."""
-    if has_item(secrets_path, env, label):
-        raise RuntimeError(f"{env}/{label} is already in {ITEMS_FILE}; nothing to restore.")
-    matches = sorted((secrets_path / BACKUP_DIR).glob(f"{env}-{label}-*.json"))
-    if len(matches) != 1:
-        raise RuntimeError(f"Expected exactly one backup for {env}/{label}, found {[m.name for m in matches]}.")
-    check_secure(matches[0])
-    backup = json.loads(matches[0].read_text(encoding="utf-8"))
-    data = _read_items(secrets_path)
-    fields = ("access_token", "item_id", "institution", "created_at")
-    data.setdefault(env, {})[label] = {k: backup.get(k) for k in fields}
-    _write_items(secrets_path, data)
+    with _items_lock(secrets_path):
+        if has_item(secrets_path, env, label):
+            raise RuntimeError(f"{env}/{label} is already in {ITEMS_FILE}; nothing to restore.")
+        matches = _backups(secrets_path, env, label)
+        if len(matches) != 1:
+            raise RuntimeError(f"Expected exactly one backup for {env}/{label}, found {[m.name for m in matches]}.")
+        check_secure(matches[0])
+        backup = json.loads(matches[0].read_text(encoding="utf-8"))
+        if (backup.get("env"), backup.get("label")) != (env, label):
+            raise RuntimeError(f"{matches[0].name} says it is for {backup.get('env')}/{backup.get('label')}.")
+        data = _read_items(secrets_path)
+        fields = ("access_token", "item_id", "institution", "created_at")
+        data.setdefault(env, {})[label] = {k: backup.get(k) for k in fields}
+        _write_items(secrets_path, data)
 
 
 # --- Pending Link session: survives a crash between sign-in and token exchange ------------------------------------
@@ -337,6 +406,7 @@ def save_pending_link(secrets_path: Path, env: str, label: str, link_token: str)
 def pending_link(secrets_path: Path) -> dict | None:
     """The pending Link session ({env, label, link_token, created_at}) or None. The link token is not an access
     token, but it can still be used to sign in: don't display it."""
+    check_secure(secrets_path, is_dir=True)
     path = secrets_path / PENDING_FILE
     if not path.exists():
         return None

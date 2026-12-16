@@ -89,12 +89,15 @@ start one. The functions are tracked and tested here, and a notebook (outside th
 |---|---|
 | `check_institution(client, institution_id)` | Read-only: name, OAuth, transactions support, health |
 | `start_link(secrets, env, label, institution_id)` | Refuses a label that already has a token (items, backup, recovery file) or a pending session with a completed sign-in; creates a Hosted Link session (`transactions` only, 730 days); saves the session on disk **before** returning the sign-in URL |
-| `complete_link(secrets, env, label, institution_id)` | Polls the session (every attempt, not only the first), checks the bank **before** the exchange (a wrong pick is discarded: no slot used), exchanges with retries (safe: same public token gives the same access token), saves the token (`save_item_safely`), verifies it with `/item/get` using the copy read back from disk, clears the session. Safe to call again within 30 minutes of signing in, also after a crash: this replaces `resume-link` |
+| `complete_link(secrets, env, label, institution_id)` | Polls the session (every attempt, not only the first), checks the bank **before** the exchange (a wrong pick is discarded: no slot used), exchanges with retries (safe: same public token gives the same access token), saves the token (`save_item_safely`), verifies it with `/item/get` using the copy read back from disk, clears the session. Safe to call again within 30 minutes of signing in, also after a crash: this replaces `resume-link`. If the token was already saved by an interrupted call, it only verifies and finishes (no second exchange) |
 | `link_sandbox(secrets, label)` | Sandbox only: a fake connection without sign-in, for tests |
 
 Token storage (`store.py`): `save_item` (adds only; the write guard refuses any change that would remove or alter a
 stored token), the write-once read-only backup, `save_item_safely` (read-back check, emergency `RECOVERY-*` file,
 `TokenNotSavedError` carrying the token if even that fails), `restore_from_backup`, `list_items` (no tokens).
+Every change to `items.json` holds an exclusive lock (`.items.lock`). Backups and recovery files are matched by the
+env and label written inside them, never by a name prefix (label `bank` must not match `bank-a`). Recovery files get
+a unique name and are created exclusively (never replaced).
 
 ## Guards (in code, not in notebooks)
 

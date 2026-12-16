@@ -152,7 +152,7 @@ def test_save_item_safely_writes_recovery_file(secrets, monkeypatch):
 
 def test_save_item_safely_keeps_token_when_everything_fails(secrets, monkeypatch):
     monkeypatch.setattr(store, "save_item", lambda *a, **k: (_ for _ in ()).throw(OSError("disk full")))
-    monkeypatch.setattr(store, "_write_private", lambda *a, **k: (_ for _ in ()).throw(OSError("still full")))
+    monkeypatch.setattr(store, "_write_new_private", lambda *a, **k: (_ for _ in ()).throw(OSError("still full")))
     with pytest.raises(store.TokenNotSavedError) as err:
         store.save_item_safely(secrets, "production", "chase", access_token="access-production-1", item_id="i")
     assert err.value.access_token == "access-production-1"
@@ -203,3 +203,55 @@ def test_credentials_status_is_masked(secrets):
     status = store.credentials_status(secrets)
     assert status == {"PLAID_CLIENT_ID": "<set, 6 chars>", "PLAID_SECRET_SANDBOX": "<set, 14 chars>",
                       "PLAID_SECRET_PRODUCTION": "<missing>"}
+
+
+def test_recovery_files_never_replace_each_other(secrets, monkeypatch):
+    monkeypatch.setattr(store, "save_item", lambda *a, **k: (_ for _ in ()).throw(OSError("disk full")))
+    first = store.save_item_safely(secrets, "production", "chase", access_token="access-production-1", item_id="i")
+    second = store.save_item_safely(secrets, "production", "chase", access_token="access-production-2", item_id="j")
+    assert first != second
+    assert store.access_token_from(first, "production", "chase") == "access-production-1"
+    assert store.access_token_from(second, "production", "chase") == "access-production-2"
+
+
+def test_restore_ignores_backup_of_a_longer_label(secrets):
+    store.save_item(secrets, "production", "bank-a", access_token="access-production-1", item_id="item2")
+    with pytest.raises(RuntimeError, match="exactly one backup"):
+        store.restore_from_backup(secrets, "production", "bank")
+
+
+def test_backup_folder_symlink_is_refused(secrets, tmp_path):
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir(mode=0o700)
+    os.symlink(elsewhere, secrets / "token-backups")
+    with pytest.raises(store.InsecureSecretsError, match="symlink"):
+        store.save_item(secrets, "production", "chase", access_token="access-production-1", item_id="item2")
+    with pytest.raises(store.InsecureSecretsError, match="symlink"):
+        store.stored_anywhere(secrets, "production", "chase")
+
+
+def test_init_secrets_dir_refuses_symlink(secrets, tmp_path):
+    link_path = tmp_path / "secrets-link"
+    os.symlink(secrets, link_path)
+    with pytest.raises(store.InsecureSecretsError, match="symlink"):
+        store.init_secrets_dir(link_path)
+
+
+def test_concurrent_saves_keep_both(secrets):
+    import threading
+
+    errors = []
+
+    def save(label):
+        try:
+            store.save_item(secrets, "production", label, access_token=f"access-production-{label}", item_id=label)
+        except Exception as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    threads = [threading.Thread(target=save, args=(f"bank{i}",)) for i in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert not errors
+    assert {f"bank{i}" for i in range(8)} <= {r["label"] for r in store.list_items(secrets)}

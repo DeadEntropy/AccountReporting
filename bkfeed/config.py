@@ -41,7 +41,8 @@ class Settings:
 def load(config_file: str | Path | None = None, environment: str | None = None) -> Settings:
     """Read the settings. `environment` overrides `[bkfeed] environment` (default: sandbox)."""
     path = Path(config_file) if config_file else DEFAULT_CONFIG
-    parser = configparser.ConfigParser(inline_comment_prefixes=(";", "#"))
+    # No interpolation: values are plain text, so a '%' can never raise while reading them.
+    parser = configparser.ConfigParser(inline_comment_prefixes=(";", "#"), interpolation=None)
     try:
         if not parser.read(path):
             raise ConfigError(f"No config file at {path.resolve()}")
@@ -59,6 +60,8 @@ def load(config_file: str | Path | None = None, environment: str | None = None) 
         label = section.split(":", 1)[1].strip()
         if not LABEL_PATTERN.match(label):
             raise ConfigError(f"Invalid connection label {label!r}: lowercase letters, digits and '-' only")
+        if label in connections:
+            raise ConfigError(f"Connection {label!r} is defined twice in {path}")
         try:
             enabled = parser.getboolean(section, "enabled", fallback=True)
         except ValueError as exc:
