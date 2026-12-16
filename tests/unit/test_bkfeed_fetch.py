@@ -167,14 +167,14 @@ def test_fetch_many_reports_missing_secret_per_connection(settings, monkeypatch)
 
 
 def test_fetch_alone_respects_lock(settings):
-    with raw_files_handler.run_lock(settings.plaid_path):
-        with pytest.raises(raw_files_handler.RunLockedError):
+    with raw_files_handler.fetch_lock(settings.plaid_path):
+        with pytest.raises(raw_files_handler.FetchLockedError):
             fetch.fetch(settings, "bank-a", client=FakeClient({None: [page()]}), now=T0)
 
 
 def test_fetch_many_respects_lock(settings):
-    with raw_files_handler.run_lock(settings.plaid_path):
-        with pytest.raises(raw_files_handler.RunLockedError):
+    with raw_files_handler.fetch_lock(settings.plaid_path):
+        with pytest.raises(raw_files_handler.FetchLockedError):
             fetch.fetch_many(settings, ["bank-a"])
 
 
@@ -226,6 +226,6 @@ def test_cli_no_enabled_connection(tmp_path, capsys):
 
 
 def test_cli_lock_held(ini, tmp_path, capsys):
-    with raw_files_handler.run_lock(tmp_path / "plaid"):
+    with raw_files_handler.fetch_lock(tmp_path / "plaid"):
         assert cli.main(["--config", str(ini), "fetch"]) == 1
-    assert "RunLockedError" in capsys.readouterr().err
+    assert "FetchLockedError" in capsys.readouterr().err

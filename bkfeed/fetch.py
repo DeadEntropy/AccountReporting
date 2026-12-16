@@ -75,7 +75,7 @@ def _sync_pages(client, token: str, cursor: str | None) -> tuple[list[dict], str
 
 def fetch(settings: Settings, label: str, *, client=None, now: dt.datetime | None = None) -> FetchResult:
     """Pull everything new for one connection since its last run and write one raw folder (under the run lock)."""
-    with raw_files_handler.run_lock(settings.plaid_path):
+    with raw_files_handler.fetch_lock(settings.plaid_path):
         return _fetch_unlocked(settings, label, client=client, now=now)
 
 
@@ -121,7 +121,7 @@ def _fetch_unlocked(settings: Settings, label: str, *, client=None, now: dt.date
         "plaid_python": getattr(plaid, "__version__", None),
         "api_version": store.API_VERSION,
     }
-    folder = raw_files_handler.write_run(
+    folder = raw_files_handler.write_fetch_to_disk(
         conn_dir,
         started,
         {"transactions_sync.json": pages, "accounts_get.json": accounts, "item_get.json": item},
@@ -141,7 +141,7 @@ def fetch_many(settings: Settings, labels: list[str] | None = None) -> list[tupl
     """Fetch several connections (default: every enabled one) under the run lock. One failure doesn't stop the others."""
     labels = labels or settings.enabled_labels()
     results: list[tuple[str, FetchResult | Exception]] = []
-    with raw_files_handler.run_lock(settings.plaid_path):
+    with raw_files_handler.fetch_lock(settings.plaid_path):
         client = None
         for label in labels:
             try:
