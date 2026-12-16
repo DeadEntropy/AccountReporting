@@ -54,6 +54,7 @@ bkfeed/
   raw_files_handler.py  write (atomic) and read raw folders; newest cursor; fetch lock
   run_log.py            fetch log: one line per connection per attempt, failures included
   status.py             status(): health of each connection, from the stored files only
+  reauth.py             start_reauth(), complete_reauth(): update mode for an existing connection
   daily.py              run_daily(): fetch every enabled connection, then the bkanalysis build
   scheduler.py          serve(): sleep until the next run time, call run_daily() in-process, repeat
 ```
@@ -65,7 +66,7 @@ bkfeed/
 
 | Command | What it does | Notes |
 |---|---|---|
-| `reauth <label>` | Update mode on an existing connection | Same connection, no new slot. For login-required errors and before consent expiry. May also stay library-only, like linking |
+| `reauth <label>` | Update mode on an existing connection: prints a Hosted Link URL, waits for the sign-in, shows the connection's state | Same connection, same token, no new slot, nothing written (see "Re-authentication") |
 | `fetch [label…]` | `/transactions/sync` + `/accounts/get` + `/item/get` → raw files | One-off pull |
 | `run-daily` | `fetch` all enabled connections, then the `bkanalysis` build | What the scheduler runs |
 | `serve` | Long-running scheduler: `run-daily` at the configured time | The container's main command |
@@ -77,7 +78,7 @@ Dropped (2026-12-16): `list` (shown by `status`), `verify-tokens` (every daily f
 `status` shows when it stops), `revoke` (a rare emergency, done at the bank or with `/item/remove` by hand; it frees no
 slot, so it isn't worth a command that can be typed by mistake).
 
-Implemented so far: **`status`**, and **`fetch`** (v1, tested against Plaid sandbox: full sync, then incremental from the stored cursor,
+Implemented so far: **`reauth`**, **`status`**, and **`fetch`** (v1, tested against Plaid sandbox: full sync, then incremental from the stored cursor,
 both from the command line and in the container with the raw files on the NAS share).
 
 Out of scope: transforming data (that's `bkanalysis`), webhooks, any web server or open port, money movement.
@@ -202,6 +203,29 @@ States, most urgent first:
 
 Without webhooks, Plaid's warnings (`PENDING_EXPIRATION`, `PENDING_DISCONNECT`) never arrive: the consent date in
 `item_get.json` and the fetch errors are what `status` has. Some banks report no consent date (Chase, Wells Fargo).
+
+## Re-authentication (update mode)
+
+Banks end a connection's access now and then (password change, new consent request, expired consent): its fetch
+fails with `ITEM_LOGIN_REQUIRED`, `status` shows `needs sign-in`, and the other connections keep updating. The
+daily job never waits for a person: it just fails that connection each day until it is repaired.
+
+`bkfeed reauth <label>` repairs it on Plaid's side:
+
+1. `/link/token/create` with the connection's **existing access token** and **no products** (update mode), as a
+   Hosted Link session (URL valid 30 minutes).
+2. You open the URL and sign in at the bank.
+3. `/link/token/get` is polled until a session records a success (abandoned attempts are reported and skipped).
+   Update mode yields **no public token**: nothing is exchanged, the access token and item ID don't change.
+4. `/item/get` shows whether the error has cleared, and the new consent expiry if the bank reports one.
+
+It writes nothing to the secrets folder (read-only mount is fine) and saves no session: an interrupted
+re-authentication loses nothing, run it again. It also works on a healthy connection, to renew consent before it
+expires. The next fetch continues from the stored cursor and catches up on everything missed, as far back as the
+bank serves history (Capital One: ~90 days, so don't leave it broken for months).
+
+Rehearsal in sandbox: `reauth.reset_login_sandbox(secrets_path, label)` (`/sandbox/item/reset_login`) forces
+`ITEM_LOGIN_REQUIRED`; then `bkfeed --env sandbox reauth <label>` and sign in with `user_good` / `pass_good`.
 
 ## Configuration
 

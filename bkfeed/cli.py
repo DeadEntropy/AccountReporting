@@ -81,6 +81,32 @@ def _cmd_status(settings: config.Settings, as_json: bool) -> int:
     return 0 if all(r.state in status.HEALTHY for r in results) else 1
 
 
+def _cmd_reauth(settings: config.Settings, label: str) -> int:
+    from bkfeed import reauth
+
+    env = settings.environment
+    session = reauth.start_reauth(settings.secrets_path, env, label)
+    print(f"bkfeed reauth {env}/{label}: same connection, same token, no new slot.")
+    print(f"Open this in a desktop browser within {session.expires_in_s // 60} min and sign in at the bank "
+          "(don't share the link):")
+    print(f"  {session.url}")
+    print("Waiting for the sign-in (Ctrl+C to stop: nothing changes)...")
+    try:
+        result = reauth.complete_reauth(settings.secrets_path, env, label, session,
+                                        log=lambda msg: print(f"  {msg}"))
+    except KeyboardInterrupt:
+        print("Stopped: nothing changed. Run reauth again for a fresh link.", file=sys.stderr)
+        return 1
+    consent = f"; consent now expires {result.consent_expires[:10]}" if result.consent_expires else ""
+    if result.error_code:
+        print(f"Signed in (link_session_id {result.link_session_id}), but Plaid still reports {result.error_code}"
+              f"{consent}. Check again in a few minutes with a fetch.", file=sys.stderr)
+        return 1
+    print(f"Repaired: {label} reports no error{consent}. The next fetch catches up "
+          f"(now: bkfeed fetch {label}).")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="bkfeed", description="Pull bank transactions from Plaid into raw files.")
     parser.add_argument(
@@ -96,6 +122,11 @@ def build_parser() -> argparse.ArgumentParser:
         "status", help="health of each connection, from the stored files (no Plaid call); exit 1 if any needs attention"
     )
     p_status.add_argument("--json", action="store_true", help="machine-readable output")
+
+    p_reauth = sub.add_parser(
+        "reauth", help="sign in again at the bank for an existing connection (update mode: same token, no new slot)"
+    )
+    p_reauth.add_argument("label", help="the connection to repair")
     return parser
 
 
@@ -141,6 +172,12 @@ def main(argv: list[str] | None = None) -> int:
             return 1
     if args.command == "status":
         return _cmd_status(settings, args.json)
+    if args.command == "reauth":
+        try:
+            return _cmd_reauth(settings, args.label)
+        except Exception as exc:  # noqa: BLE001 -- report cleanly, no traceback with locals
+            print(f"bkfeed: {_describe_error(exc)}", file=sys.stderr)
+            return 1
     return 2  # pragma: no cover -- argparse rejects unknown commands
 
 

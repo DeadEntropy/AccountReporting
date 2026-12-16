@@ -293,7 +293,7 @@ def test_cli_does_not_expose_linking():
     from bkfeed import cli
 
     commands = cli.build_parser()._subparsers._group_actions[0].choices
-    assert not {"link", "resume-link", "reauth"} & set(commands)
+    assert not {"link", "resume-link"} & set(commands)
 
 
 # --- review fixes: pending session kept on transient errors, resume, verification from disk -------------------------

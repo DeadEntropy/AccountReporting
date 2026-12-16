@@ -99,15 +99,15 @@ def connection_status(settings: Settings, label: str, log: list[dict], now: dt.d
     if not settings.connections[label].enabled:
         state, detail = DISABLED, "enabled = false in bkconfig.ini"
     elif error is not None and error.get("error_code") in SIGN_IN_CODES:
-        state, detail = NEEDS_SIGN_IN, f"{described(error)} -> sign in again (reauth)"
+        state, detail = NEEDS_SIGN_IN, f"{error['error_code']} -> bkfeed reauth {label}"
     elif error is not None:
         state, detail = FAILING, described(error)
     elif consent is not None and consent <= now:
-        state, detail = NEEDS_SIGN_IN, f"consent expired {consent:%Y-%m-%d} -> sign in again (reauth)"
+        state, detail = NEEDS_SIGN_IN, f"consent expired {consent:%Y-%m-%d} -> bkfeed reauth {label}"
     elif latest is None:
         state, detail = NEVER, "no successful fetch yet"
     elif consent is not None and consent - now <= CONSENT_WARNING:
-        state, detail = CONSENT_SOON, f"consent expires {consent:%Y-%m-%d} -> sign in again (reauth) before then"
+        state, detail = CONSENT_SOON, f"consent expires {consent:%Y-%m-%d} -> bkfeed reauth {label} before then"
     elif last_success is None or now - last_success > STALE_AFTER:
         state, detail = STALE, "no fetch for more than 2 days; is the daily job running?"
     else:
