@@ -43,8 +43,8 @@ from dotenv import dotenv_values
 from plaid import Plaid
 
 from bkfeed.config import ENVIRONMENTS
-from bkfeed.fs_utils import create_file, fsync_dir, utc_stamp
-from bkfeed.plaid_api import API_VERSION, PLAID_ENVIRONMENTS
+from bkfeed.file_utils import create_file, fsync_dir, utc_stamp
+from bkfeed.plaid_utils import API_VERSION, PLAID_ENVIRONMENTS
 
 SECRET_KEYS = {env: f"PLAID_SECRET_{env.upper()}" for env in ENVIRONMENTS}  # PLAID_SECRET_SANDBOX, ..._PRODUCTION
 NETWORK_FS = {"nfs", "nfs4", "cifs", "smb3", "smbfs", "fuse.sshfs", "9p"}

@@ -8,7 +8,7 @@ import pytest
 
 pytest.importorskip("plaid")  # bkfeed's optional dependency: pip install .[feed]
 
-from bkfeed import cli, plaid_api, reauth, secret_store  # noqa: E402
+from bkfeed import cli, plaid_utils, reauth, secret_store  # noqa: E402
 from bkfeed.config import Connection, Settings  # noqa: E402
 
 TOKEN = "access-sandbox-existing"
@@ -81,7 +81,7 @@ def test_update_mode_session_uses_existing_token_and_no_products(secrets):
     [request] = client.created
     assert request["access_token"] == TOKEN
     assert "products" not in request and "transactions" not in request
-    assert request["hosted_link"] == {"url_lifetime_seconds": plaid_api.URL_LIFETIME_S}
+    assert request["hosted_link"] == {"url_lifetime_seconds": plaid_utils.URL_LIFETIME_S}
     assert (session.url, session.link_token) == ("https://hosted.plaid.com/link/upd", "link-sandbox-upd")
 
 

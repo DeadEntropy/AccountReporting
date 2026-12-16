@@ -29,7 +29,7 @@ import os
 import shutil
 from pathlib import Path
 
-from bkfeed.fs_utils import create_file, fsync_dir, utc_stamp
+from bkfeed.file_utils import create_file, fsync_dir, utc_stamp
 
 # The files of one fetch folder: this is the format bkanalysis reads.
 TRANSACTIONS_FILE = "transactions_sync.json"  # every /transactions/sync page of the fetch, verbatim, in order

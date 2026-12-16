@@ -35,9 +35,9 @@ from typing import Callable
 import httpx
 from plaid.core.api_error import ApiError
 
-from bkfeed import plaid_api, secret_store
+from bkfeed import plaid_utils, secret_store
 from bkfeed.config import validate_env_label
-from bkfeed.plaid_api import COUNTRY_CODES, URL_LIFETIME_S, describe_error, plaid_error
+from bkfeed.plaid_utils import COUNTRY_CODES, URL_LIFETIME_S, describe_error, plaid_error
 
 PRODUCTS = ["transactions"]  # never auth / identity / transfer: the connection stays read-only
 DAYS_REQUESTED = 730  # Plaid's maximum; some banks give less (Capital One: 90 days)
@@ -115,7 +115,7 @@ def _refuse_if_collectable(secrets_path: Path, pending: dict, client) -> None:
     where = f"{pending['env']}/{pending['label']}"
     try:
         client = client or secret_store.make_client(secrets_path, pending["env"])
-        done, _ = plaid_api.find_completed_session(client, pending["link_token"], require_public_token=True)
+        done, _ = plaid_utils.find_completed_session(client, pending["link_token"], require_public_token=True)
     except ApiError as exc:
         if plaid_error(exc).get("error_code") in EXPIRED_LINK_ERRORS:
             return  # expired: nothing left to collect
@@ -143,7 +143,7 @@ def start_link(secrets_path: Path, env: str, label: str, institution_id: str, *,
     if pending and not secret_store.has_item(secrets_path, pending["env"], pending["label"]):
         _refuse_if_collectable(secrets_path, pending, client if pending["env"] == env else None)
 
-    response = plaid_api.create_hosted_link_token(
+    response = plaid_utils.create_hosted_link_token(
         client, products=PRODUCTS, transactions={"days_requested": days_requested}
     )
     secret_store.save_pending_link(secrets_path, env, label, response.link_token)  # BEFORE anyone signs in
@@ -205,7 +205,7 @@ def complete_link(secrets_path: Path, env: str, label: str, institution_id: str,
         return _finish(secrets_path, env, label, client, secrets_path / secret_store.ITEMS_FILE, meta, log)
     _refuse_if_stored(secrets_path, env, label)
 
-    sign_in = plaid_api.wait_for_completed_session(
+    sign_in = plaid_utils.wait_for_completed_session(
         client, pending["link_token"], require_public_token=True, timeout_s=timeout_s, log=log, sleep=sleep,
         timeout_message="No completed sign-in yet. Call complete_link again to keep waiting.",
     )

@@ -16,7 +16,7 @@ from plaid.core.api_error import ApiError
 
 from bkfeed import fetch_log, raw_files_handler, secret_store
 from bkfeed.config import Settings
-from bkfeed.plaid_api import API_VERSION, plaid_error
+from bkfeed.plaid_utils import API_VERSION, plaid_error
 
 PAGE_SIZE = 500
 MAX_PAGINATION_RESTARTS = 10

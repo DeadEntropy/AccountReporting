@@ -48,9 +48,9 @@ bkfeed/
   __main__.py           python -m bkfeed → cli.main()
   cli.py                parse arguments, call one function, print the result. No logic
   config.py             bkconfig.ini + path environment variables; environment and label validation
-  plaid_api.py          shared Plaid pieces: API version, environments, error helpers, Hosted Link sessions
+  plaid_utils.py        shared Plaid pieces: API version, environments, error helpers, Hosted Link sessions
                         (create, scan, poll). No secret: the client comes from secret_store.make_client
-  fs_utils.py           durable file writes (create + fsync, folder fsync), UTC timestamp format
+  file_utils.py         durable file writes (create + fsync, folder fsync), UTC timestamp format
   secret_store.py       secrets folder checks, token store, backups, recovery files, pending Link session
   link.py               check_institution(), start_link(), complete_link(), link_sandbox(): library only, see "Linking"
   fetch.py              fetch(label) → one raw folder

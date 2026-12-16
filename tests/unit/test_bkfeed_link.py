@@ -10,7 +10,7 @@ pytest.importorskip("plaid")  # bkfeed's optional dependency: pip install .[feed
 
 from plaid.core.api_error import ApiError  # noqa: E402
 
-from bkfeed import link, plaid_api, secret_store  # noqa: E402
+from bkfeed import link, plaid_utils, secret_store  # noqa: E402
 
 WANTED = "ins_56"
 
@@ -149,7 +149,7 @@ def test_start_link_validates_target(secrets, env, label):
 def test_find_sign_in_looks_past_failed_attempts():
     client = fake_client([session("s1", exited=True),
                           session("s2", public_token="public-x", institution=(WANTED, "Chase"))])
-    sign_in, exited = plaid_api.find_completed_session(client, "link", require_public_token=True)
+    sign_in, exited = plaid_utils.find_completed_session(client, "link", require_public_token=True)
     assert sign_in.public_token == "public-x" and sign_in.institution_id == WANTED
     assert exited == ["s1"]
 
@@ -157,7 +157,7 @@ def test_find_sign_in_looks_past_failed_attempts():
 def test_find_sign_in_reads_on_success():
     success = NS(public_token="public-y", metadata=NS(institution=NS(institution_id=WANTED, name="Chase")))
     s = NS(link_session_id="s1", results=None, on_success=success, exit=None, on_exit=None)
-    sign_in, _ = plaid_api.find_completed_session(fake_client([s]), "link", require_public_token=True)
+    sign_in, _ = plaid_utils.find_completed_session(fake_client([s]), "link", require_public_token=True)
     assert sign_in.public_token == "public-y"
 
 
@@ -173,7 +173,7 @@ def test_wait_for_sign_in_survives_transient_errors():
             return NS(link_sessions=nxt[0])
 
     logs = []
-    sign_in = plaid_api.wait_for_completed_session(NS(link=Flaky()), "link", require_public_token=True, log=logs.append, sleep=no_sleep)
+    sign_in = plaid_utils.wait_for_completed_session(NS(link=Flaky()), "link", require_public_token=True, log=logs.append, sleep=no_sleep)
     assert sign_in.link_session_id == "s2"
     assert any("retrying" in m for m in logs) and any("s1" in m for m in logs)
 
@@ -181,7 +181,7 @@ def test_wait_for_sign_in_survives_transient_errors():
 def test_wait_for_sign_in_times_out():
     ticks = iter(range(100))
     with pytest.raises(TimeoutError):
-        plaid_api.wait_for_completed_session(fake_client([]), "link", require_public_token=True, timeout_s=3, log=quiet, sleep=no_sleep,
+        plaid_utils.wait_for_completed_session(fake_client([]), "link", require_public_token=True, timeout_s=3, log=quiet, sleep=no_sleep,
                               clock=lambda: next(ticks))
 
 
@@ -284,9 +284,9 @@ def test_link_sandbox_creates_once(secrets):
 
 
 def test_describe_error():
-    assert "INVALID_INPUT/INVALID_PUBLIC_TOKEN" in plaid_api.describe_error(api_error(400, "INVALID_INPUT",
+    assert "INVALID_INPUT/INVALID_PUBLIC_TOKEN" in plaid_utils.describe_error(api_error(400, "INVALID_INPUT",
                                                                                  "INVALID_PUBLIC_TOKEN"))
-    assert plaid_api.describe_error(ValueError("x")) == "ValueError: x"
+    assert plaid_utils.describe_error(ValueError("x")) == "ValueError: x"
 
 
 def test_cli_does_not_expose_linking():

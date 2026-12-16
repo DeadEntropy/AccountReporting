@@ -15,9 +15,9 @@ from bkfeed import config
 
 
 def _describe_error(exc: BaseException) -> str:
-    """One line for any error (plaid_api.describe_error; plain when the optional Plaid package is missing)."""
+    """One line for any error (plaid_utils.describe_error; plain when the optional Plaid package is missing)."""
     try:
-        from bkfeed.plaid_api import describe_error
+        from bkfeed.plaid_utils import describe_error
     except ImportError:  # pragma: no cover -- bkfeed installed without its [feed] extra
         return f"{type(exc).__name__}: {exc}"
     return describe_error(exc)

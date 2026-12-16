@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from bkfeed import plaid_api, secret_store
+from bkfeed import plaid_utils, secret_store
 from bkfeed.config import validate_env_label
 
 
@@ -68,12 +68,12 @@ def start_reauth(secrets_path: Path, env: str, label: str, *, client=None) -> Re
     token = _existing_access_token(secrets_path, env, label)
     client = client or secret_store.make_client(secrets_path, env)
     # Update mode: the existing access token and NO products (the connection keeps what it was linked with).
-    response = plaid_api.create_hosted_link_token(client, access_token=token)
-    return ReauthSession(env, label, response.hosted_link_url, response.link_token, plaid_api.URL_LIFETIME_S)
+    response = plaid_utils.create_hosted_link_token(client, access_token=token)
+    return ReauthSession(env, label, response.hosted_link_url, response.link_token, plaid_utils.URL_LIFETIME_S)
 
 
 def complete_reauth(secrets_path: Path, env: str, label: str, session: ReauthSession, *, client=None,
-                    timeout_s: float = plaid_api.URL_LIFETIME_S, every_s: float = 5,
+                    timeout_s: float = plaid_utils.URL_LIFETIME_S, every_s: float = 5,
                     log: Callable[[str], None] = print, sleep: Callable[[float], None] = time.sleep,
                     clock: Callable[[], float] = time.monotonic) -> ReauthResult:
     """Wait for the sign-in, then read the connection's state with /item/get to show whether it is repaired."""
@@ -81,7 +81,7 @@ def complete_reauth(secrets_path: Path, env: str, label: str, session: ReauthSes
         raise ReauthError(f"This session is for {session.env}/{session.label}, not {env}/{label}.")
     client = client or secret_store.make_client(secrets_path, env)
     # Update mode yields no public token: any recorded success completes the session.
-    done = plaid_api.wait_for_completed_session(
+    done = plaid_utils.wait_for_completed_session(
         client, session.link_token, require_public_token=False, timeout_s=timeout_s, every_s=every_s, log=log,
         sleep=sleep, clock=clock,
         timeout_message="No completed sign-in before the URL expired. Nothing changed: run reauth again.",

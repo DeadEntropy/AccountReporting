@@ -11,7 +11,7 @@ pytest.importorskip("plaid")  # bkfeed's optional dependency: pip install .[feed
 from plaid import PlaidError  # noqa: E402
 from plaid.core.api_error import ApiError  # noqa: E402
 
-from bkfeed import cli, fetch, fetch_log, plaid_api, raw_files_handler, secret_store  # noqa: E402
+from bkfeed import cli, fetch, fetch_log, plaid_utils, raw_files_handler, secret_store  # noqa: E402
 from bkfeed.config import Connection, Settings  # noqa: E402
 
 FAKE_TOKEN = "access-sandbox-00000000-test"
@@ -137,7 +137,7 @@ def test_other_plaid_error_writes_nothing(settings):
 
 
 def test_plaid_error_fields():
-    err = plaid_api.plaid_error(api_error("ITEM_LOGIN_REQUIRED"))
+    err = plaid_utils.plaid_error(api_error("ITEM_LOGIN_REQUIRED"))
     assert err["error_code"] == "ITEM_LOGIN_REQUIRED" and err["request_id"] == "req-err"
 
 
