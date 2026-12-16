@@ -11,7 +11,7 @@ pytest.importorskip("plaid")  # bkfeed's optional dependency: pip install .[feed
 from plaid import PlaidError  # noqa: E402
 from plaid.core.api_error import ApiError  # noqa: E402
 
-from bkfeed import cli, fetch, rawfiles, store  # noqa: E402
+from bkfeed import cli, fetch, raw_files_handler, store  # noqa: E402
 from bkfeed.config import Connection, Settings  # noqa: E402
 
 FAKE_TOKEN = "access-sandbox-00000000-test"
@@ -91,7 +91,7 @@ def test_first_fetch_is_full_sync_over_pages(settings):
     assert (result.added, result.modified, result.removed, result.accounts) == (2, 0, 0, 1)
     assert result.first_sync and result.update_status == "HISTORICAL_UPDATE_COMPLETE"
     assert result.folder == settings.plaid_path / "sandbox" / "bank-a" / "20261214T050000Z"
-    manifest = rawfiles.read_manifest(result.folder)
+    manifest = raw_files_handler.read_manifest(result.folder)
     assert manifest["cursor_before"] is None and manifest["cursor_after"] == "end"
     assert manifest["counts"] == {"added": 2, "modified": 0, "removed": 0}
     assert manifest["item_id"] == "item-1" and manifest["pages"] == 2
@@ -105,7 +105,7 @@ def test_next_fetch_continues_from_stored_cursor(settings):
     result = fetch.fetch(settings, "bank-a", client=client, now=T0 + dt.timedelta(days=1))
     assert client.calls == ["c1"]
     assert not result.first_sync and (result.added, result.modified, result.removed) == (0, 1, 1)
-    assert rawfiles.latest_cursor(result.folder.parent) == "c2"
+    assert raw_files_handler.latest_cursor(result.folder.parent) == "c2"
 
 
 def test_mutation_during_pagination_restarts_from_start_cursor(settings):
@@ -118,7 +118,7 @@ def test_mutation_during_pagination_restarts_from_start_cursor(settings):
     result = fetch.fetch(settings, "bank-a", client=client, now=T0)
     assert client.calls == [None, "p1", None, "p1b"]
     assert result.added == 3  # only the pages of the successful attempt are stored
-    assert rawfiles.read_manifest(result.folder)["pages"] == 2
+    assert raw_files_handler.read_manifest(result.folder)["pages"] == 2
 
 
 def test_gives_up_after_repeated_mutations(settings, monkeypatch):
@@ -167,14 +167,14 @@ def test_fetch_many_reports_missing_secret_per_connection(settings, monkeypatch)
 
 
 def test_fetch_alone_respects_lock(settings):
-    with rawfiles.run_lock(settings.plaid_path):
-        with pytest.raises(rawfiles.RunLockedError):
+    with raw_files_handler.run_lock(settings.plaid_path):
+        with pytest.raises(raw_files_handler.RunLockedError):
             fetch.fetch(settings, "bank-a", client=FakeClient({None: [page()]}), now=T0)
 
 
 def test_fetch_many_respects_lock(settings):
-    with rawfiles.run_lock(settings.plaid_path):
-        with pytest.raises(rawfiles.RunLockedError):
+    with raw_files_handler.run_lock(settings.plaid_path):
+        with pytest.raises(raw_files_handler.RunLockedError):
             fetch.fetch_many(settings, ["bank-a"])
 
 
@@ -226,6 +226,6 @@ def test_cli_no_enabled_connection(tmp_path, capsys):
 
 
 def test_cli_lock_held(ini, tmp_path, capsys):
-    with rawfiles.run_lock(tmp_path / "plaid"):
+    with raw_files_handler.run_lock(tmp_path / "plaid"):
         assert cli.main(["--config", str(ini), "fetch"]) == 1
     assert "RunLockedError" in capsys.readouterr().err

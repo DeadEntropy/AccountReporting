@@ -51,7 +51,7 @@ bkfeed/
   store.py       secrets folder checks, token store, backups, recovery files, pending Link session
   link.py        check_institution(), start_link(), complete_link(), link_sandbox(): library only, see "Linking"
   fetch.py       fetch(label) → one raw folder
-  rawfiles.py    write (atomic) and read raw folders; newest cursor
+  raw_files_handler.py  write (atomic) and read raw folders; newest cursor; run lock
   daily.py       run_daily(): fetch every enabled connection, then the bkanalysis build
   scheduler.py   serve(): sleep until the next run time, call run_daily() in-process, repeat
 ```

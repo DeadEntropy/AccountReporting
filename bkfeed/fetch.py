@@ -1,4 +1,4 @@
-"""Fetch: pull new transactions for a connection from Plaid and store the raw responses (see rawfiles.py).
+"""Fetch: pull new transactions for a connection from Plaid and store the raw responses (see raw_files_handler.py).
 
 Read-only towards Plaid (`/transactions/sync`, `/accounts/get`, `/item/get`) and towards the secrets folder.
 """
@@ -13,7 +13,7 @@ from pathlib import Path
 import plaid
 from plaid.core.api_error import ApiError
 
-from bkfeed import rawfiles, store
+from bkfeed import raw_files_handler, store
 from bkfeed.config import Settings
 
 PAGE_SIZE = 500
@@ -75,7 +75,7 @@ def _sync_pages(client, token: str, cursor: str | None) -> tuple[list[dict], str
 
 def fetch(settings: Settings, label: str, *, client=None, now: dt.datetime | None = None) -> FetchResult:
     """Pull everything new for one connection since its last run and write one raw folder (under the run lock)."""
-    with rawfiles.run_lock(settings.plaid_path):
+    with raw_files_handler.run_lock(settings.plaid_path):
         return _fetch_unlocked(settings, label, client=client, now=now)
 
 
@@ -88,8 +88,8 @@ def _fetch_unlocked(settings: Settings, label: str, *, client=None, now: dt.date
         raise FetchError(f"Connection {label!r} is disabled in bkconfig.ini (enabled = false).")
 
     env = settings.environment
-    conn_dir = rawfiles.connection_dir(settings.plaid_path, env, label)
-    cursor_before = rawfiles.latest_cursor(conn_dir)
+    conn_dir = raw_files_handler.connection_dir(settings.plaid_path, env, label)
+    cursor_before = raw_files_handler.latest_cursor(conn_dir)
     started = now or dt.datetime.now(dt.timezone.utc)
 
     client = client or store.make_client(settings.secrets_path, env)
@@ -121,7 +121,7 @@ def _fetch_unlocked(settings: Settings, label: str, *, client=None, now: dt.date
         "plaid_python": getattr(plaid, "__version__", None),
         "api_version": store.API_VERSION,
     }
-    folder = rawfiles.write_run(
+    folder = raw_files_handler.write_run(
         conn_dir,
         started,
         {"transactions_sync.json": pages, "accounts_get.json": accounts, "item_get.json": item},
@@ -141,7 +141,7 @@ def fetch_many(settings: Settings, labels: list[str] | None = None) -> list[tupl
     """Fetch several connections (default: every enabled one) under the run lock. One failure doesn't stop the others."""
     labels = labels or settings.enabled_labels()
     results: list[tuple[str, FetchResult | Exception]] = []
-    with rawfiles.run_lock(settings.plaid_path):
+    with raw_files_handler.run_lock(settings.plaid_path):
         client = None
         for label in labels:
             try:

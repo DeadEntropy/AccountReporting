@@ -1,23 +1,23 @@
-"""bkfeed.rawfiles: append-only run folders, cursor lookup, run lock."""
+"""bkfeed.raw_files_handler: append-only run folders, cursor lookup, run lock."""
 
 import datetime as dt
 import json
 
 import pytest
 
-from bkfeed import rawfiles
+from bkfeed import raw_files_handler
 
 T0 = dt.datetime(2026, 12, 14, 5, 0, 0, tzinfo=dt.timezone.utc)
 
 
 def _write(conn_dir, when=T0, cursor_after="c1", files=None):
-    return rawfiles.write_run(
+    return raw_files_handler.write_run(
         conn_dir, when, files or {"transactions_sync.json": [{"added": []}]}, {"cursor_after": cursor_after}
     )
 
 
 def test_write_run_creates_complete_folder(tmp_path):
-    conn = rawfiles.connection_dir(tmp_path, "sandbox", "bank-a")
+    conn = raw_files_handler.connection_dir(tmp_path, "sandbox", "bank-a")
     folder = _write(conn)
     assert folder == tmp_path / "sandbox" / "bank-a" / "20261214T050000Z"
     assert sorted(p.name for p in folder.iterdir()) == ["manifest.json", "transactions_sync.json"]
@@ -49,28 +49,28 @@ def test_failed_write_leaves_no_folder(tmp_path):
 
 
 def test_list_runs_and_latest_cursor(tmp_path):
-    assert rawfiles.list_runs(tmp_path / "absent") == []
-    assert rawfiles.latest_cursor(tmp_path) is None
+    assert raw_files_handler.list_runs(tmp_path / "absent") == []
+    assert raw_files_handler.latest_cursor(tmp_path) is None
     _write(tmp_path, when=T0, cursor_after="first")
     _write(tmp_path, when=T0 + dt.timedelta(days=1), cursor_after="second")
     (tmp_path / ".tmp-20261216T050000Z-1").mkdir()  # an interrupted write
     (tmp_path / "20261217T050000Z").mkdir()  # no manifest: incomplete
-    runs = rawfiles.list_runs(tmp_path)
+    runs = raw_files_handler.list_runs(tmp_path)
     assert [r.name for r in runs] == ["20261214T050000Z", "20261215T050000Z"]
-    assert rawfiles.latest_cursor(tmp_path) == "second"
+    assert raw_files_handler.latest_cursor(tmp_path) == "second"
 
 
 def test_empty_cursor_means_start_over(tmp_path):
     _write(tmp_path, cursor_after="")  # Plaid had no data yet
-    assert rawfiles.latest_cursor(tmp_path) is None
+    assert raw_files_handler.latest_cursor(tmp_path) is None
 
 
 def test_run_lock_is_exclusive(tmp_path):
-    with rawfiles.run_lock(tmp_path):
-        with pytest.raises(rawfiles.RunLockedError):
-            with rawfiles.run_lock(tmp_path):
+    with raw_files_handler.run_lock(tmp_path):
+        with pytest.raises(raw_files_handler.RunLockedError):
+            with raw_files_handler.run_lock(tmp_path):
                 pass
-    with rawfiles.run_lock(tmp_path):  # released afterwards
+    with raw_files_handler.run_lock(tmp_path):  # released afterwards
         pass
 
 
@@ -78,18 +78,18 @@ def test_refuses_run_older_than_latest(tmp_path):
     _write(tmp_path, when=T0)
     with pytest.raises(RuntimeError, match="clock moved backwards"):
         _write(tmp_path, when=T0 - dt.timedelta(minutes=1))
-    assert [r.name for r in rawfiles.list_runs(tmp_path)] == ["20261214T050000Z"]
+    assert [r.name for r in raw_files_handler.list_runs(tmp_path)] == ["20261214T050000Z"]
     assert not [p for p in tmp_path.iterdir() if p.name.startswith(".tmp")]
 
 
 def test_parent_sync_failure_after_publish_is_not_a_failure(tmp_path, monkeypatch):
-    real = rawfiles._fsync_dir
+    real = raw_files_handler._fsync_dir
 
     def flaky(path):
         if path == tmp_path:  # the parent sync, after the rename
             raise OSError("fsync failed")
         real(path)
 
-    monkeypatch.setattr(rawfiles, "_fsync_dir", flaky)
+    monkeypatch.setattr(raw_files_handler, "_fsync_dir", flaky)
     folder = _write(tmp_path)
-    assert rawfiles.list_runs(tmp_path) == [folder]
+    assert raw_files_handler.list_runs(tmp_path) == [folder]
