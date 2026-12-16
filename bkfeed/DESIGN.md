@@ -48,8 +48,8 @@ bkfeed/
   __main__.py    python -m bkfeed → cli.main()
   cli.py         parse arguments, call one function, print the result. No logic
   config.py      bkconfig.ini + path environment variables
-  store.py       secrets folder checks, token store, backups, recovery files
-  link.py        link(), resume_link(), reauth()
+  store.py       secrets folder checks, token store, backups, recovery files, pending Link session
+  link.py        check_institution(), start_link(), complete_link(), link_sandbox(): library only, see "Linking"
   fetch.py       fetch(label) → one raw folder
   rawfiles.py    write (atomic) and read raw folders; newest cursor
   daily.py       run_daily(): fetch every enabled connection, then the bkanalysis build
@@ -63,9 +63,7 @@ bkfeed/
 
 | Command | What it does | Notes |
 |---|---|---|
-| `link <label>` | New connection via Hosted Link → exchange public token → save access token + write-once backup | Uses a Plaid connection slot (not freed by removal): guarded, see below |
-| `resume-link` | Finishes a link whose sign-in completed but whose token wasn't saved | Avoids re-linking (a second slot) after a crash |
-| `reauth <label>` | Update mode on an existing connection | Same connection, no new slot. For login-required errors and before consent expiry |
+| `reauth <label>` | Update mode on an existing connection | Same connection, no new slot. For login-required errors and before consent expiry. May also stay library-only, like linking |
 | `fetch [label…]` | `/transactions/sync` + `/accounts/get` + `/item/get` → raw files | One-off pull |
 | `run-daily` | `fetch` all enabled connections, then the `bkanalysis` build | What the scheduler runs |
 | `serve` | Long-running scheduler: `run-daily` at the configured time | The container's main command |
@@ -74,12 +72,29 @@ bkfeed/
 | `verify-tokens` | Each token stored, backed up, and still accepted by Plaid | |
 | `revoke <label>` | `/item/remove` | Emergency stop. Explicit confirmation; does not free a slot |
 
-First milestone: `link`, `resume-link`, `fetch`. The rest follow.
+There is **no `link` command**, on purpose: see "Linking".
 
 Implemented so far: **`fetch`** (v1, tested against Plaid sandbox: full sync, then incremental from the stored cursor,
 both from the command line and in the container with the raw files on the NAS share).
 
 Out of scope: transforming data (that's `bkanalysis`), webhooks, any web server or open port, money movement.
+
+## Linking (library only)
+
+A new connection uses a Plaid Trial slot, and removing a connection does not free it. Linking is rare (once per
+bank) and always done by a person, so it is **not exposed in the command line**: no typo, script or scheduled job can
+start one. The functions are tracked and tested here, and a notebook (outside this repo) calls them:
+
+| Function | What it does |
+|---|---|
+| `check_institution(client, institution_id)` | Read-only: name, OAuth, transactions support, health |
+| `start_link(secrets, env, label, institution_id)` | Refuses a label that already has a token (items, backup, recovery file) or a pending session with a completed sign-in; creates a Hosted Link session (`transactions` only, 730 days); saves the session on disk **before** returning the sign-in URL |
+| `complete_link(secrets, env, label, institution_id)` | Polls the session (every attempt, not only the first), checks the bank **before** the exchange (a wrong pick is discarded: no slot used), exchanges with retries (safe: same public token gives the same access token), saves the token (`save_item_safely`), verifies it with `/item/get` using the copy read back from disk, clears the session. Safe to call again within 30 minutes of signing in, also after a crash: this replaces `resume-link` |
+| `link_sandbox(secrets, label)` | Sandbox only: a fake connection without sign-in, for tests |
+
+Token storage (`store.py`): `save_item` (adds only; the write guard refuses any change that would remove or alter a
+stored token), the write-once read-only backup, `save_item_safely` (read-back check, emergency `RECOVERY-*` file,
+`TokenNotSavedError` carrying the token if even that fails), `restore_from_backup`, `list_items` (no tokens).
 
 ## Guards (in code, not in notebooks)
 
@@ -88,8 +103,9 @@ Out of scope: transforming data (that's `bkanalysis`), webhooks, any web server 
   secret is absent, refuse with a clear message (leaving it out is a deliberate safety setting, not an error to work
   around).
 - **Products hard-coded to `transactions`.** No option enables `auth`, `identity`, `transfer` or others.
-- **Linking:** refuse if the label already has a token, a backup or a recovery file; show slots used and ask for
-  confirmation; save the Link session before sign-in so an interrupted link can be resumed; rehearse in sandbox first.
+- **Linking:** library only (no command); refuse if the label already has a token, a backup or a recovery file;
+  check the bank before the exchange; save the Link session before sign-in so an interrupted link can be resumed;
+  rehearse in sandbox first.
 - **Token storage:** atomic writes (`fsync`, `os.replace`, directory `fsync`), read back and compared; never remove or
   change a stored token; write-once read-only backup per connection; emergency recovery file if saving fails.
 - **Secrets on local disk only** (owner-only permissions; refuse a network filesystem). Never in the repo, the image,
@@ -107,9 +123,9 @@ Out of scope: transforming data (that's `bkanalysis`), webhooks, any web server 
 
 ## Starting point
 
-The proof of concept (outside this repo) has working code to move here: credentials loading and filesystem checks,
-token storage with backups and recovery, the Hosted Link flow with session polling, and snapshot capture/load of raw
-responses. Its notebook becomes a thin client of `bkfeed`.
+The proof of concept (outside this repo) had the working code: credentials loading and filesystem checks (moved to
+`store.py`), token storage with backups and recovery (moved to `store.py`), the Hosted Link flow with session polling
+(moved to `link.py`). Its notebook is now a thin client of `bkfeed` for both linking and fetching.
 
 ## Data pull (fetch): draft, under discussion
 
@@ -134,7 +150,7 @@ responses. Its notebook becomes a thin client of `bkfeed`.
 | Access token + item ID per connection | Token store in the secrets folder | Yes |
 | Sync cursor | The newest raw file of that connection (no separate state) | No |
 
-`fetch` only reads the secrets folder (it can be mounted read-only); `link` and `reauth` write to it.
+`fetch` only reads the secrets folder (it can be mounted read-only); linking (`bkfeed.link`, from the notebook) writes to it.
 
 ### Output
 
@@ -222,7 +238,7 @@ Mounts:
 | Container path | Host side | Mode |
 |---|---|---|
 | `/app/config/` | Deployment `config/` folder (`bkconfig.ini`, later `config.ini`) | read-only |
-| `/secrets` | Local disk, owner-only | read-only for the scheduled job; read-write only for `link` / `reauth` / `resume-link` |
+| `/secrets` | Local disk, owner-only | read-only (linking writes to it from the host, not from the container) |
 | `/plaid` | NAS, next to the dashboard data | read-write (append-only by design) |
 | `/data` | The dashboard's data folder | read-write (pipeline output) |
 
@@ -230,10 +246,9 @@ Mounts:
   `/app/config/`. The image holds only code that is already public on GitHub, so publishing it exposes nothing.
 - Guard: a build check (CI or `BUILD_HELP`) lists the image's files and fails if it finds `*.ini`, `*.csv`, `.env`,
   `*.json` data or notebooks.
-- **Interactive commands** (`link`, `reauth`, `resume-link`) need the secrets read-write, which the running
-  container doesn't have, so they run as one-off containers with the secrets mounted
-  read-write (e.g. `docker compose run --rm -v …:/secrets:rw … bkfeed link <label>`). Hosted Link needs no inbound
-  port: the command prints a URL to open in a browser and polls Plaid.
+- **Linking** is not done in the container: it runs from the notebook on the host, writing to the same secrets
+  folder (read-write there). The scheduled job only reads it. Hosted Link needs no inbound port: the URL is opened in
+  a browser and Plaid is polled.
 - **User:** the secret files are owner-only, so the container must run with the owner's UID: compose sets `user:`
   to it (the image's `appuser` is the default otherwise).
 - The secrets-folder checks (owner-only permissions, not a network filesystem) still run inside the container.
@@ -249,3 +264,4 @@ Mounts:
 - Container conventions copied from `AccountReportingWebapp` (slim base, explicit `COPY`, non-root, Docker Hub via
   `BUILD_HELP`), except that config is mounted, not baked in.
 - No seeding: the history starts with the first `bkfeed fetch`, not with the proof of concept's captures.
+- Linking is a library (`bkfeed.link`), called from a notebook, never a command: a slot can't be used by mistake.

@@ -112,3 +112,94 @@ def test_token_store_refuses_loose_folder(secrets):
     secrets.chmod(0o755)
     with pytest.raises(store.InsecureSecretsError, match="chmod 700"):
         store.access_token(secrets, "sandbox", "bank-a")
+
+
+# --- write side (used by bkfeed.link) -------------------------------------------------------------------------------
+
+
+def test_save_item_adds_and_backs_up(secrets):
+    store.save_item(secrets, "production", "chase", access_token="access-production-1", item_id="item-2",
+                    institution="Chase")
+    assert store.access_token(secrets, "production", "chase") == "access-production-1"
+    assert store.access_token(secrets, "sandbox", "bank-a") == FAKE_TOKEN  # existing token untouched
+    assert (secrets / "items.json").stat().st_mode & 0o777 == 0o600
+    backup = secrets / "token-backups" / "production-chase-item-2.json"
+    assert backup.stat().st_mode & 0o777 == 0o400
+    assert json.loads(backup.read_text())["access_token"] == "access-production-1"
+
+
+def test_save_item_refuses_existing_label(secrets):
+    with pytest.raises(RuntimeError, match="already exists"):
+        store.save_item(secrets, "sandbox", "bank-a", access_token="other", item_id="x")
+    assert store.access_token(secrets, "sandbox", "bank-a") == FAKE_TOKEN
+
+
+def test_write_items_refuses_to_drop_or_change_a_token(secrets):
+    with pytest.raises(RuntimeError, match="remove or change"):
+        store._write_items(secrets, {})
+    with pytest.raises(RuntimeError, match="remove or change"):
+        store._write_items(secrets, {"sandbox": {"bank-a": {"access_token": "changed", "item_id": "item-1"}}})
+    assert store.access_token(secrets, "sandbox", "bank-a") == FAKE_TOKEN
+
+
+def test_save_item_safely_writes_recovery_file(secrets, monkeypatch):
+    monkeypatch.setattr(store, "save_item", lambda *a, **k: (_ for _ in ()).throw(OSError("disk full")))
+    path = store.save_item_safely(secrets, "production", "chase", access_token="access-production-1", item_id="i")
+    assert path.name.startswith("RECOVERY-production-chase-")
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert json.loads(path.read_text())["access_token"] == "access-production-1"
+
+
+def test_save_item_safely_keeps_token_when_everything_fails(secrets, monkeypatch):
+    monkeypatch.setattr(store, "save_item", lambda *a, **k: (_ for _ in ()).throw(OSError("disk full")))
+    monkeypatch.setattr(store, "_write_private", lambda *a, **k: (_ for _ in ()).throw(OSError("still full")))
+    with pytest.raises(store.TokenNotSavedError) as err:
+        store.save_item_safely(secrets, "production", "chase", access_token="access-production-1", item_id="i")
+    assert err.value.access_token == "access-production-1"
+    assert "access-production-1" not in str(err.value)
+
+
+def test_restore_from_backup(secrets):
+    store.save_item(secrets, "production", "chase", access_token="access-production-1", item_id="item-2")
+    data = json.loads((secrets / "items.json").read_text())
+    del data["production"]
+    (secrets / "items.json").write_text(json.dumps(data))  # simulate a lost entry (bypassing the guard)
+    store.restore_from_backup(secrets, "production", "chase")
+    assert store.access_token(secrets, "production", "chase") == "access-production-1"
+    with pytest.raises(RuntimeError, match="already in"):
+        store.restore_from_backup(secrets, "production", "chase")
+
+
+def test_list_items_and_stored_anywhere_hide_tokens(secrets):
+    store.save_item(secrets, "production", "chase", access_token="access-production-1", item_id="item-2")
+    rows = store.list_items(secrets)
+    assert {(r["env"], r["label"], r["backup"]) for r in rows} == {("sandbox", "bank-a", False),
+                                                                   ("production", "chase", True)}
+    assert "access" not in json.dumps(rows)
+    assert store.stored_anywhere(secrets, "production", "chase") == [
+        "items.json", "token-backups/production-chase-item-2.json"]
+    assert store.stored_anywhere(secrets, "production", "nope") == []
+
+
+def test_pending_link_round_trip(secrets):
+    assert store.pending_link(secrets) is None
+    store.save_pending_link(secrets, "production", "chase", "link-1")
+    assert store.pending_link(secrets)["label"] == "chase"
+    store.clear_pending_link(secrets)
+    assert store.pending_link(secrets) is None
+
+
+def test_init_secrets_dir_never_overwrites(tmp_path, secrets):
+    fresh = tmp_path / "fresh"
+    store.init_secrets_dir(fresh)
+    assert (fresh / ".env").stat().st_mode & 0o777 == 0o600
+    assert "PLAID_SECRET_PRODUCTION=" in (fresh / ".env").read_text()
+    before = (secrets / ".env").read_text()
+    store.init_secrets_dir(secrets)
+    assert (secrets / ".env").read_text() == before
+
+
+def test_credentials_status_is_masked(secrets):
+    status = store.credentials_status(secrets)
+    assert status == {"PLAID_CLIENT_ID": "<set, 6 chars>", "PLAID_SECRET_SANDBOX": "<set, 14 chars>",
+                      "PLAID_SECRET_PRODUCTION": "<missing>"}

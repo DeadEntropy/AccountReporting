@@ -1,20 +1,26 @@
-"""Secrets folder: Plaid credentials (`.env`) and access tokens (`items.json`). Read side only for now.
+"""Secrets folder: Plaid credentials (`.env`), access tokens (`items.json`) and their backups.
 
 Layout of the secrets folder (local disk, directory 700, files 600):
 
-    .env           PLAID_CLIENT_ID, PLAID_SECRET_SANDBOX, PLAID_SECRET_PRODUCTION
-    items.json     {env: {label: {"access_token": ..., "item_id": ..., "institution": ..., "created_at": ...}}}
-    token-backups/ write-once copies of each token (written by `link`, not implemented yet)
+    .env                  PLAID_CLIENT_ID, PLAID_SECRET_SANDBOX, PLAID_SECRET_PRODUCTION
+    items.json            {env: {label: {"access_token": ..., "item_id": ..., "institution": ..., "created_at": ...}}}
+    token-backups/        write-once, read-only (400) copy of each token: <env>-<label>-<item_id>.json
+    pending_link.json     the Link session of a link in progress (written before sign-in, removed once saved)
+    RECOVERY-<env>-<label>-<time>.json   emergency copy of a token that could not be saved in items.json
 
 Rules:
 - Every secrets file is checked before use: owned by the current user, no group/other access, not a symlink, not on
   a network filesystem.
 - Secrets are read into memory only (never exported to os.environ), and nothing here returns a secret for display.
 - The environment is always passed explicitly: the Plaid SDK defaults to PRODUCTION.
+- A stored token is never removed or changed: writes to items.json may only add connections. A Plaid Trial slot is
+  never freed, so a lost token is a lost slot.
+- Only `fetch` reads this folder; the write side is used by `bkfeed.link` (a library, called from a notebook).
 """
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 import os
 import stat
@@ -27,6 +33,17 @@ PLAID_ENVIRONMENTS = {"sandbox": PlaidEnvironment.SANDBOX, "production": PlaidEn
 SECRET_KEYS = {"sandbox": "PLAID_SECRET_SANDBOX", "production": "PLAID_SECRET_PRODUCTION"}
 API_VERSION = "2020-09-14"
 NETWORK_FS = {"nfs", "nfs4", "cifs", "smb3", "smbfs", "fuse.sshfs", "9p"}
+ITEMS_FILE = "items.json"
+BACKUP_DIR = "token-backups"
+PENDING_FILE = "pending_link.json"
+RECOVERY_PREFIX = "RECOVERY-"
+ENV_TEMPLATE = (
+    "# Plaid credentials: https://dashboard.plaid.com/developers/keys\n"
+    "# Local disk only. Never copy this file onto a network share, into a repo or a chat.\n"
+    "PLAID_CLIENT_ID=\n"
+    "PLAID_SECRET_SANDBOX=\n"
+    "PLAID_SECRET_PRODUCTION=\n"
+)
 
 
 class InsecureSecretsError(RuntimeError):
@@ -35,6 +52,16 @@ class InsecureSecretsError(RuntimeError):
 
 class MissingSecretError(RuntimeError):
     pass
+
+
+class TokenNotSavedError(RuntimeError):
+    """Neither items.json nor the emergency recovery file could be written. `access_token` and `item_id` hold the
+    token so the caller can still save it; never display them."""
+
+    def __init__(self, message: str, *, access_token: str, item_id: str):
+        super().__init__(message)
+        self.access_token = access_token
+        self.item_id = item_id
 
 
 def masked(value: str | None) -> str:
@@ -70,6 +97,24 @@ def check_secure(path: Path, *, is_dir: bool = False) -> None:
     fs = _fs_type(path)
     if fs in NETWORK_FS:
         raise InsecureSecretsError(f"{path} is on a network filesystem ({fs}); secrets must stay on local disk.")
+
+
+def init_secrets_dir(secrets_path: Path) -> None:
+    """Create the secrets folder (700) and an empty `.env` template (600) if missing. Never overwrites."""
+    secrets_path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(secrets_path, 0o700)
+    try:
+        fd = os.open(secrets_path / ".env", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        return
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(ENV_TEMPLATE)
+
+
+def credentials_status(secrets_path: Path) -> dict[str, str]:
+    """Which credentials are present in `.env`, masked: safe to display."""
+    creds = _credentials(secrets_path)
+    return {key: masked(creds.get(key)) for key in ("PLAID_CLIENT_ID", *SECRET_KEYS.values())}
 
 
 def _credentials(secrets_path: Path) -> dict[str, str]:
@@ -108,7 +153,7 @@ def make_client(secrets_path: Path, env: str) -> Plaid:
 
 def _read_items(secrets_path: Path) -> dict:
     check_secure(secrets_path, is_dir=True)
-    items_file = secrets_path / "items.json"
+    items_file = secrets_path / ITEMS_FILE
     if not items_file.exists():
         return {}
     check_secure(items_file)
@@ -123,7 +168,7 @@ def access_token(secrets_path: Path, env: str, label: str) -> str:
     """Token for an API call. Pass it straight to the client; never display or log it."""
     items = _read_items(secrets_path).get(env, {})
     if label not in items:
-        raise KeyError(f"No access token for {env}/{label} in {secrets_path / 'items.json'} (link it first).")
+        raise KeyError(f"No access token for {env}/{label} in {secrets_path / ITEMS_FILE} (link it first).")
     return items[label]["access_token"]
 
 
@@ -131,3 +176,174 @@ def item_summary(secrets_path: Path, env: str, label: str) -> dict:
     """Stored metadata for a connection, without the token."""
     entry = _read_items(secrets_path).get(env, {}).get(label, {})
     return {k: v for k, v in entry.items() if k not in ("access_token", "cursor")}
+
+
+def list_items(secrets_path: Path) -> list[dict]:
+    """Every stored connection, without tokens: env, label, item ID, institution, creation time, backup present."""
+    return [
+        {
+            "env": env,
+            "label": label,
+            "item_id": entry["item_id"],
+            "institution": entry.get("institution"),
+            "created_at": entry.get("created_at"),
+            "backup": _backup_path(secrets_path, env, label, entry["item_id"]).exists(),
+        }
+        for env, items in _read_items(secrets_path).items()
+        for label, entry in items.items()
+    ]
+
+
+def stored_anywhere(secrets_path: Path, env: str, label: str) -> list[str]:
+    """Where a token for env/label is already kept: items.json, a backup, a recovery file. Empty = never linked."""
+    found = []
+    if has_item(secrets_path, env, label):
+        found.append(ITEMS_FILE)
+    found += [f"{BACKUP_DIR}/{p.name}" for p in sorted((secrets_path / BACKUP_DIR).glob(f"{env}-{label}-*.json"))]
+    found += [p.name for p in sorted(secrets_path.glob(f"{RECOVERY_PREFIX}{env}-{label}-*.json"))]
+    return found
+
+
+# --- Writing (used by bkfeed.link only) ---------------------------------------------------------------------------
+
+
+def _fsync_dir(path: Path) -> None:
+    """Make a create or rename in `path` durable (power cut right after os.replace)."""
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _write_private(path: Path, data: dict) -> None:
+    """Atomic write, mode 600 from creation (never a moment where the file is readable by others)."""
+    check_secure(path.parent, is_dir=True)
+    tmp = path.with_name(f".{path.name}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+    _fsync_dir(path.parent)
+
+
+def _tokens(data: dict) -> dict[tuple[str, str], str]:
+    return {(env, label): v["access_token"] for env, items in data.items() for label, v in items.items()}
+
+
+def _write_items(secrets_path: Path, data: dict) -> None:
+    """Guard: a write may ADD connections, never remove one or change its token."""
+    before, after = _tokens(_read_items(secrets_path)), _tokens(data)
+    lost = sorted(k for k, token in before.items() if after.get(k) != token)
+    if lost:
+        raise RuntimeError(f"Refusing to write {ITEMS_FILE}: it would remove or change the token of {lost}.")
+    _write_private(secrets_path / ITEMS_FILE, data)
+
+
+def _backup_path(secrets_path: Path, env: str, label: str, item_id: str) -> Path:
+    return secrets_path / BACKUP_DIR / f"{env}-{label}-{item_id}.json"
+
+
+def _write_backup(secrets_path: Path, env: str, label: str, entry: dict) -> Path:
+    """Write-once copy of a new token: its own read-only file (400), created with O_EXCL and never opened for
+    writing again, so later bugs in items.json cannot reach it."""
+    folder = secrets_path / BACKUP_DIR
+    folder.mkdir(mode=0o700, exist_ok=True)
+    os.chmod(folder, 0o700)
+    path = _backup_path(secrets_path, env, label, entry["item_id"])
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o400)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump({"env": env, "label": label, **entry}, f, indent=2)
+        f.flush()
+        os.fsync(f.fileno())
+    _fsync_dir(folder)
+    return path
+
+
+def _now() -> str:
+    return dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+
+
+def save_item(secrets_path: Path, env: str, label: str, *, access_token: str, item_id: str,
+              institution: str | None = None) -> None:
+    """Add a connection to items.json, then write its read-only backup. Refuses an existing label."""
+    data = _read_items(secrets_path)
+    if label in data.get(env, {}):
+        raise RuntimeError(f"A connection {env}/{label} already exists; refusing to overwrite its token.")
+    entry = {"access_token": access_token, "item_id": item_id, "institution": institution, "created_at": _now()}
+    data.setdefault(env, {})[label] = entry
+    _write_items(secrets_path, data)
+    _write_backup(secrets_path, env, label, entry)
+
+
+def save_item_safely(secrets_path: Path, env: str, label: str, *, access_token: str, item_id: str,
+                     institution: str | None = None) -> Path:
+    """save_item(), then read the token back and compare. On any failure (Ctrl+C included) write an emergency
+    RECOVERY file (600) instead. Returns the file now holding the token; raises TokenNotSavedError, carrying the
+    token, only if both writes fail."""
+    try:
+        save_item(secrets_path, env, label, access_token=access_token, item_id=item_id, institution=institution)
+        if access_token_from(secrets_path / ITEMS_FILE, env, label) != access_token:
+            raise RuntimeError("read-back mismatch")
+        return secrets_path / ITEMS_FILE
+    except BaseException as first:  # noqa: BLE001 -- incl. KeyboardInterrupt: always try the emergency copy
+        stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        rescue = secrets_path / f"{RECOVERY_PREFIX}{env}-{label}-{stamp}.json"
+        try:
+            _write_private(rescue, {"env": env, "label": label, "access_token": access_token, "item_id": item_id,
+                                    "institution": institution, "created_at": _now(), "error": repr(first)})
+        except Exception as second:  # noqa: BLE001
+            raise TokenNotSavedError(
+                f"Could not save the access token ({first!r}, then {second!r}). Keep this exception: its "
+                "access_token and item_id attributes hold the token.",
+                access_token=access_token, item_id=item_id,
+            ) from first
+        if isinstance(first, KeyboardInterrupt):
+            raise
+        return rescue
+
+
+def access_token_from(path: Path, env: str, label: str) -> str:
+    """Token read from a given items-format file (items.json); for read-back checks."""
+    check_secure(path)
+    return json.loads(path.read_text(encoding="utf-8"))[env][label]["access_token"]
+
+
+def restore_from_backup(secrets_path: Path, env: str, label: str) -> None:
+    """Put a token back into items.json from its write-once backup (only if items.json lacks it)."""
+    if has_item(secrets_path, env, label):
+        raise RuntimeError(f"{env}/{label} is already in {ITEMS_FILE}; nothing to restore.")
+    matches = sorted((secrets_path / BACKUP_DIR).glob(f"{env}-{label}-*.json"))
+    if len(matches) != 1:
+        raise RuntimeError(f"Expected exactly one backup for {env}/{label}, found {[m.name for m in matches]}.")
+    check_secure(matches[0])
+    backup = json.loads(matches[0].read_text(encoding="utf-8"))
+    data = _read_items(secrets_path)
+    fields = ("access_token", "item_id", "institution", "created_at")
+    data.setdefault(env, {})[label] = {k: backup.get(k) for k in fields}
+    _write_items(secrets_path, data)
+
+
+# --- Pending Link session: survives a crash between sign-in and token exchange ------------------------------------
+
+
+def save_pending_link(secrets_path: Path, env: str, label: str, link_token: str) -> None:
+    _write_private(secrets_path / PENDING_FILE,
+                   {"env": env, "label": label, "link_token": link_token, "created_at": _now()})
+
+
+def pending_link(secrets_path: Path) -> dict | None:
+    """The pending Link session ({env, label, link_token, created_at}) or None. The link token is not an access
+    token, but it can still be used to sign in: don't display it."""
+    path = secrets_path / PENDING_FILE
+    if not path.exists():
+        return None
+    check_secure(path)
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def clear_pending_link(secrets_path: Path) -> None:
+    (secrets_path / PENDING_FILE).unlink(missing_ok=True)
+    _fsync_dir(secrets_path)
