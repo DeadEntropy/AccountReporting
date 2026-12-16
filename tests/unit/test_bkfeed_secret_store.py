@@ -255,3 +255,14 @@ def test_concurrent_saves_keep_both(secrets):
         t.join()
     assert not errors
     assert {f"bank{i}" for i in range(8)} <= {r["label"] for r in secret_store.list_items(secrets)}
+
+
+def test_init_secrets_dir_refuses_loose_existing_folder_without_changing_it(tmp_path, monkeypatch):
+    monkeypatch.setattr(secret_store, "_fs_type", lambda path: "ext4")
+    loose = tmp_path / "loose"
+    loose.mkdir()
+    loose.chmod(0o755)
+    with pytest.raises(secret_store.InsecureSecretsError, match="chmod 700"):
+        secret_store.init_secrets_dir(loose)
+    assert loose.stat().st_mode & 0o777 == 0o755
+    assert not (loose / ".env").exists()

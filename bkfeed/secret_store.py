@@ -114,12 +114,14 @@ def check_secure(path: Path, *, is_dir: bool = False) -> None:
 
 
 def init_secrets_dir(secrets_path: Path) -> None:
-    """Create the secrets folder (700) and an empty `.env` template (600) if missing. Never overwrites."""
-    if secrets_path.is_symlink():
-        raise InsecureSecretsError(f"{secrets_path} is a symlink; refusing.")
-    secrets_path.mkdir(mode=0o700, parents=True, exist_ok=True)
-    os.chmod(secrets_path, 0o700)
-    check_secure(secrets_path, is_dir=True)
+    """Create the secrets folder (700) and an empty `.env` template (600) if missing. Never overwrites, and never
+    changes an existing folder: one that is not safe (loose permissions, not ours, symlink, network) is refused."""
+    if secrets_path.exists() or secrets_path.is_symlink():
+        check_secure(secrets_path, is_dir=True)
+    else:
+        secrets_path.mkdir(mode=0o700, parents=True)
+        os.chmod(secrets_path, 0o700)  # mkdir's mode is reduced by the umask
+        check_secure(secrets_path, is_dir=True)
     try:
         fd = os.open(secrets_path / ".env", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     except FileExistsError:
@@ -240,6 +242,14 @@ def _backups(secrets_path: Path, env: str, label: str) -> list[Path]:
 
 def _recoveries(secrets_path: Path, env: str, label: str) -> list[Path]:
     return _files_for(secrets_path, f"{RECOVERY_PREFIX}{env}-{label}-", env, label)
+
+
+def has_backup(secrets_path: Path, env: str, label: str) -> bool:
+    return bool(_backups(secrets_path, env, label))
+
+
+def has_recovery(secrets_path: Path, env: str, label: str) -> bool:
+    return bool(_recoveries(secrets_path, env, label))
 
 
 def stored_anywhere(secrets_path: Path, env: str, label: str) -> list[str]:
@@ -411,6 +421,22 @@ def restore_from_backup(secrets_path: Path, env: str, label: str) -> None:
         fields = ("access_token", "item_id", "institution", "created_at")
         data.setdefault(env, {})[label] = {k: backup.get(k) for k in fields}
         _write_items(secrets_path, data)
+
+
+def save_from_recovery(secrets_path: Path, env: str, label: str) -> dict:
+    """Move a token that only made it to a RECOVERY file into items.json (with its backup), without any Plaid call.
+    The recovery files are left in place. Returns the saved metadata (no token)."""
+    if has_item(secrets_path, env, label):
+        raise RuntimeError(f"{env}/{label} is already in {ITEMS_FILE}; nothing to recover.")
+    files = _recoveries(secrets_path, env, label)
+    entries = [json.loads(p.read_text(encoding="utf-8")) for p in files]
+    if not entries or len({(e["access_token"], e["item_id"]) for e in entries}) != 1:
+        raise RuntimeError(f"Expected recovery files holding one token for {env}/{label}, found "
+                           f"{[p.name for p in files]}.")
+    entry = entries[0]
+    save_item(secrets_path, env, label, access_token=entry["access_token"], item_id=entry["item_id"],
+              institution=entry.get("institution"))
+    return item_summary(secrets_path, env, label)
 
 
 # --- Pending Link session: survives a crash between sign-in and token exchange ------------------------------------

@@ -153,7 +153,9 @@ def find_sign_in(client, link_token: str) -> tuple[SignIn | None, list[str]]:
     return None, exited
 
 
-EXPIRED_LINK_ERRORS = {"INVALID_LINK_TOKEN", "INVALID_FIELD"}  # the session can no longer be collected
+# Only an error that says the link token itself is no longer valid proves there is nothing left to collect.
+# (INVALID_FIELD is a general validation error, so it keeps the session.)
+EXPIRED_LINK_ERRORS = {"INVALID_LINK_TOKEN"}
 
 
 def _refuse_if_collectable(secrets_path: Path, pending: dict, client) -> None:
@@ -265,6 +267,11 @@ def complete_link(secrets_path: Path, env: str, label: str, institution_id: str,
         log("Token already saved for this connection: verifying it and finishing.")
         return _finish(secrets_path, env, label, client, secrets_path / secret_store.ITEMS_FILE,
                        secret_store.item_summary(secrets_path, env, label), log)
+    if secret_store.has_recovery(secrets_path, env, label) and not secret_store.has_backup(secrets_path, env, label):
+        # The token was saved only to a RECOVERY file: put it into items.json, without exchanging again.
+        log("Token found in a recovery file: saving it to items.json and finishing.")
+        meta = secret_store.save_from_recovery(secrets_path, env, label)
+        return _finish(secrets_path, env, label, client, secrets_path / secret_store.ITEMS_FILE, meta, log)
     _refuse_if_stored(secrets_path, env, label)
 
     sign_in = wait_for_sign_in(client, pending["link_token"], timeout_s=timeout_s, log=log, sleep=sleep)

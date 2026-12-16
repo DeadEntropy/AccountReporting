@@ -374,3 +374,25 @@ def test_complete_link_reports_unverified_when_disk_copy_unreadable(secrets, mon
                                 sleep=no_sleep)
     assert not result.verified and client.item.got == []
     assert any("verifying it failed" in m for m in logs)
+
+
+def test_complete_link_resumes_from_recovery_file_without_exchanging(secrets):
+    private_file(secrets / "RECOVERY-production-chase-20261215T000000Z-ab12.json",
+                 {"env": "production", "label": "chase", "access_token": "access-sandbox-new", "item_id": "item-new",
+                  "institution": "Chase"})
+    secret_store.save_pending_link(secrets, "production", "chase", "link-1")
+    client = fake_client()
+    result = link.complete_link(secrets, "production", "chase", WANTED, client=client, log=quiet, sleep=no_sleep)
+    assert result.verified and result.saved_in == secrets / secret_store.ITEMS_FILE
+    assert client.item.exchanges == 0
+    assert secret_store.access_token(secrets, "production", "chase") == "access-sandbox-new"
+    assert secret_store.has_backup(secrets, "production", "chase")
+    assert secret_store.pending_link(secrets) is None
+
+
+def test_start_link_keeps_pending_session_on_invalid_field(secrets):
+    secret_store.save_pending_link(secrets, "production", "chase", "link-old")
+    client = NS(link=FailingLink(api_error(400, "INVALID_REQUEST", "INVALID_FIELD")), item=FakeItem())
+    with pytest.raises(link.LinkError, match="Could not check"):
+        link.start_link(secrets, "production", "chase", WANTED, client=client)
+    assert secret_store.pending_link(secrets)["link_token"] == "link-old"
