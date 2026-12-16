@@ -61,8 +61,10 @@ bkfeed/
   fetch_log.py          fetch log: one line per connection per attempt, failures included
   status.py             status(): health of each connection, from the stored files only
   reauth.py             start_reauth(), complete_reauth(): update mode for an existing connection
-  daily.py              run_daily(): fetch every enabled connection, then the bkanalysis build
-  scheduler.py          serve(): sleep until the next run time, call run_daily() in-process, repeat
+  daily.py              run_daily(): fetch every enabled connection (the bkanalysis build joins once the Plaid
+                        source exists); describe(): the one-line outcome per connection
+  scheduler.py          serve(): run what is due, sleep until the next check, repeat. Pure parts (Schedule,
+                        due_labels, check) are separate from the loop
 ```
 
 - `bkfeed` may import `bkanalysis` (for the build step in `run_daily()`); never the other way round.
@@ -74,7 +76,7 @@ bkfeed/
 |---|---|---|
 | `reauth <label>` | Update mode on an existing connection: prints a Hosted Link URL, waits for the sign-in, shows the connection's state | Same connection, same token, no new slot, nothing written (see "Re-authentication") |
 | `fetch [label…]` | `/transactions/sync` + `/accounts/get` + `/item/get` → raw files | One-off pull |
-| `run-daily` | `fetch` all enabled connections, then the `bkanalysis` build | What the scheduler runs |
+| `run-daily` | `fetch` all enabled connections (then the `bkanalysis` build, once the Plaid source exists) | What the scheduler runs |
 | `serve` | Long-running scheduler: `run-daily` at the configured time | The container's main command |
 | `status [--json]` | Per connection: state, last successful fetch, last error, consent expiry, when Plaid last got data from the bank | Makes failures visible instead of silently stale data. Offline (see "Status"); exit 1 if any connection needs attention |
 
@@ -84,8 +86,10 @@ Dropped (2026-12-16): `list` (shown by `status`), `verify-tokens` (every daily f
 `status` shows when it stops), `revoke` (a rare emergency, done at the bank or with `/item/remove` by hand; it frees no
 slot, so it isn't worth a command that can be typed by mistake).
 
-Implemented so far: **`reauth`**, **`status`**, and **`fetch`** (v1, tested against Plaid sandbox: full sync, then incremental from the stored cursor,
-both from the command line and in the container with the raw files on the NAS share).
+Implemented so far: **`reauth`**, **`status`**, **`fetch`** (v1, tested against Plaid sandbox: full sync, then incremental from the stored cursor,
+both from the command line and in the container with the raw files on the NAS share), **`run-daily`** and **`serve`**
+(tested against Plaid sandbox, from the command line and in the hardened container: scheduled run, `docker stop`).
+`run-daily` fetches only, for now: the `bkanalysis` build joins it once the Plaid source transform exists.
 
 Out of scope: transforming data (that's `bkanalysis`), webhooks, any web server or open port, money movement.
 
@@ -155,8 +159,19 @@ The proof of concept (outside this repo) had the working code: credentials loadi
 - **Scheduled**, once a day at **05:00 local time**, by the container itself (option A): the container's main
   command is `bkfeed serve`, a long-running loop that calls `run_daily()` in-process (`fetch` for every enabled
   connection, then the `bkanalysis` build). Compose runs it with `restart: always`. Outbound only; no webhook.
-- **Missed runs:** if the server was off at 05:00, `serve` runs once at start-up when the last successful run is
-  older than the last scheduled time.
+- **What is due** comes from the files fetches already leave (no separate state): a connection is due when nothing
+  was attempted for it (fetch log entry or raw folder) since the most recent scheduled time, in `[schedule]
+  timezone`. So:
+  - **missed runs**: if the server was off at 05:00, `serve` fetches once at start-up, not once per missed day;
+  - a manual `fetch` after 05:00 is not repeated the same day;
+  - a connection whose fetch **failed** is not retried the same day (a `needs sign-in` would fail again; a temporary
+    error is covered by the next day's run; `status` reports both);
+  - a run that **could not start** (lock taken, Plaid client can't be built) logs no attempt, so it stays due and is
+    retried every 15 minutes.
+- `serve` checks `[schedule]` at start (a bad time or time zone stops it at once, not at 05:00), sleeps in steps of at
+  most 5 minutes (a clock change or a suspended host can't make it oversleep), never dies on a failed check, and
+  exits cleanly on `SIGTERM` (`docker stop`; a fetch folder still being written is removed). `tzdata` comes with the
+  `[feed]` extra: the slim image has no time zone database.
 - **Manual**: `docker compose exec <service> bkfeed fetch [label…]` (or `status`, `reauth`) inside the running
   container; `bkfeed run-daily` runs the whole job now.
 - One run at a time (lock file). A failed connection doesn't stop the others.
@@ -305,7 +320,7 @@ Image conventions, matching `AccountReportingWebapp`:
 - **Implemented** (`Dockerfile`, `.dockerignore`): installs `.[feed]` from a throwaway copy of the source, then a
   build step refuses to finish if any `*.ini`, `*.csv`, `*.json`, `*.ipynb` or `.env*` file is in the installed
   packages. `.dockerignore` is an allow-list (`setup.py`, `bkanalysis/`, `bkfeed/` only). `ENTRYPOINT ["bkfeed"]`;
-  `CMD` is `--help` until `serve` exists.
+  `CMD ["serve"]`.
 - Compose hardening (tested): `read_only: true` with a `tmpfs` on `/tmp`, `cap_drop: [ALL]`,
   `no-new-privileges`; only the mounts are writable.
 
@@ -338,7 +353,7 @@ Mounts:
 - **Diagnostics go through `logging`**: each module logs to `logging.getLogger(__name__)` (progress while waiting
   for a sign-in, retries, a fetch log that couldn't be written). The library never decides where they go:
   `cli.setup_logging()` sends the `bkfeed` loggers to stderr from INFO; a notebook calls `logging.basicConfig`;
-  tests read them with `caplog`. `serve` will use the same setup with timestamps.
+  tests read them with `caplog`. `serve` uses the same setup with a UTC timestamp and the level on each line.
 - **What is kept:** output of `docker compose exec ... bkfeed <command>` goes only to the terminal that ran it (the
   reauth URL is never stored). The output of the container's main process (`serve`) goes to Docker's log (`docker
   logs`); its compose service sets log rotation (e.g. `max-size: 10m`, `max-file: 3`). The durable history is the

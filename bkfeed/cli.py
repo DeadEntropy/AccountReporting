@@ -13,10 +13,23 @@ import datetime as dt
 import json
 import logging
 import shlex
+import signal
 import sys
+import time
 
 from bkfeed import config
 from bkfeed.plaid_utils import describe_error
+
+
+def _print_fetches(results) -> int:
+    """One line per connection (failures on stderr); 1 if any failed."""
+    from bkfeed import daily
+
+    failed = 0
+    for label, result in results:
+        failed += isinstance(result, Exception)
+        print(f"  {daily.describe(label, result)}", file=sys.stderr if isinstance(result, Exception) else sys.stdout)
+    return 1 if failed else 0
 
 
 def _cmd_fetch(settings: config.Settings, args: argparse.Namespace, command_prefix: str) -> int:
@@ -28,18 +41,38 @@ def _cmd_fetch(settings: config.Settings, args: argparse.Namespace, command_pref
         print("No enabled connection in bkconfig.ini.", file=sys.stderr)
         return 2
     print(f"bkfeed fetch ({settings.environment}) -> {settings.plaid_path}")
-    failed = 0
-    for label, result in fetch.fetch_many(settings, labels):
-        if isinstance(result, Exception):
-            failed += 1
-            print(f"  FAILED {label}: {describe_error(result)}", file=sys.stderr)
-            continue
-        kind = "full sync" if result.first_sync else "incremental"
-        print(
-            f"  ok {label} ({kind}): +{result.added} ~{result.modified} -{result.removed}, "
-            f"{result.accounts} accounts, status {result.update_status} -> {result.folder.name}"
-        )
-    return 1 if failed else 0
+    return _print_fetches(fetch.fetch_many(settings, labels))
+
+
+def _cmd_run_daily(settings: config.Settings, args: argparse.Namespace, command_prefix: str) -> int:
+    from bkfeed import daily
+
+    if not settings.enabled_labels():
+        print("No enabled connection in bkconfig.ini.", file=sys.stderr)
+        return 2
+    print(f"bkfeed run-daily ({settings.environment}) -> {settings.plaid_path}")
+    return _print_fetches(daily.run_daily(settings).fetches)
+
+
+def _exit_on_sigterm(signum, frame) -> None:
+    # `docker stop` sends SIGTERM to PID 1, which ignores it unless a handler is set. SystemExit unwinds normally:
+    # a fetch folder still being written is removed (write_fetch_to_disk), the lock is released.
+    raise SystemExit(0)
+
+
+def _cmd_serve(settings: config.Settings, args: argparse.Namespace, command_prefix: str) -> int:
+    from bkfeed import scheduler
+
+    setup_logging(timestamps=True)
+    signal.signal(signal.SIGTERM, _exit_on_sigterm)
+    try:
+        scheduler.serve(settings)
+    except config.ConfigError as exc:
+        print(f"bkfeed: {exc}", file=sys.stderr)
+        return 2
+    except KeyboardInterrupt:
+        return 0
+    return 0  # pragma: no cover -- serve() never returns
 
 
 def _command_prefix(args: argparse.Namespace) -> str:
@@ -110,7 +143,8 @@ def _cmd_reauth(settings: config.Settings, args: argparse.Namespace, command_pre
     return 0
 
 
-COMMANDS = {"fetch": _cmd_fetch, "status": _cmd_status, "reauth": _cmd_reauth}
+COMMANDS = {"fetch": _cmd_fetch, "run-daily": _cmd_run_daily, "serve": _cmd_serve, "status": _cmd_status,
+            "reauth": _cmd_reauth}
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -123,6 +157,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_fetch = sub.add_parser("fetch", help="pull new transactions and store the raw responses")
     p_fetch.add_argument("labels", nargs="*", help="connections to fetch (default: every enabled connection)")
+
+    sub.add_parser("run-daily", help="the daily job, now: fetch every enabled connection")
+    sub.add_parser(
+        "serve", help="run the daily job every day at [schedule] time, forever (the container's main command)"
+    )
 
     p_status = sub.add_parser(
         "status", help="health of each connection, from the stored files (no Plaid call); exit 1 if any needs attention"
@@ -158,15 +197,22 @@ def _requested_command(argv: list[str] | None) -> str | None:
     return known.command
 
 
-def setup_logging() -> None:
-    """Where bkfeed's diagnostics go (progress, retries, warnings from the library modules): stderr, plain, from
-    INFO. Command results are printed to stdout by the commands themselves. Idempotent."""
+def setup_logging(timestamps: bool = False) -> None:
+    """Where bkfeed's diagnostics go (progress, retries, warnings from the library modules): stderr, from INFO.
+    Command results are printed to stdout by the commands themselves. `timestamps` (serve, whose output is the
+    container's log): each line starts with the UTC time and the level. Idempotent; a second call switches format."""
     logger = logging.getLogger("bkfeed")
-    if not any(getattr(h, "_bkfeed", False) for h in logger.handlers):
+    handler = next((h for h in logger.handlers if getattr(h, "_bkfeed", False)), None)
+    if handler is None:
         handler = logging.StreamHandler(sys.stderr)
-        handler.setFormatter(logging.Formatter("  %(message)s"))
         handler._bkfeed = True
         logger.addHandler(handler)
+    if timestamps:
+        formatter = logging.Formatter("%(asctime)sZ %(levelname)s %(message)s", datefmt="%Y-%m-%d %H:%M:%S")
+        formatter.converter = time.gmtime
+    else:
+        formatter = logging.Formatter("  %(message)s")
+    handler.setFormatter(formatter)
     logger.setLevel(logging.INFO)
 
 
