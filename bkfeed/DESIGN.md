@@ -327,6 +327,20 @@ Mounts:
 - The secrets-folder checks (owner-only permissions, not a network filesystem) still run inside the container.
 - Timezone for the schedule comes from `bkconfig.ini` (`[schedule] timezone`), not from the container's clock.
 
+## Output and logs
+
+- **Command results are printed** by the CLI: the `status` table (or `--json`), the `fetch` summary, the `reauth`
+  sign-in URL, on stdout; errors (`FAILED <label>: ...`, `bkfeed: ...`) on stderr. They are the product of the
+  command, so no timestamps or levels.
+- **Diagnostics go through `logging`**: each module logs to `logging.getLogger(__name__)` (progress while waiting
+  for a sign-in, retries, a fetch log that couldn't be written). The library never decides where they go:
+  `cli.setup_logging()` sends the `bkfeed` loggers to stderr from INFO; a notebook calls `logging.basicConfig`;
+  tests read them with `caplog`. `serve` will use the same setup with timestamps.
+- **What is kept:** output of `docker compose exec ... bkfeed <command>` goes only to the terminal that ran it (the
+  reauth URL is never stored). The output of the container's main process (`serve`) goes to Docker's log (`docker
+  logs`); its compose service sets log rotation (e.g. `max-size: 10m`, `max-file: 3`). The durable history is the
+  fetch log (`fetch_log.jsonl`) and the raw fetch folders, which is what `status` reads.
+
 ## Decisions log
 
 - Daily run at 05:00 local time, scheduled **inside the container** (`bkfeed serve`, like chore-aisist), not by

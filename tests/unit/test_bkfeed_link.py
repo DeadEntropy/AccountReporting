@@ -64,10 +64,6 @@ def fake_client(sessions=None, failures=()):
     return NS(link=FakeLink(sessions), item=FakeItem(failures))
 
 
-def quiet(_msg):
-    pass
-
-
 def no_sleep(_s):
     pass
 
@@ -161,7 +157,7 @@ def test_find_sign_in_reads_on_success():
     assert sign_in.public_token == "public-y"
 
 
-def test_wait_for_sign_in_survives_transient_errors():
+def test_wait_for_sign_in_survives_transient_errors(caplog):
     calls = iter([httpx.ConnectTimeout("t"), ([session("s1", exited=True)], None),
                   ([session("s2", public_token="p", institution=(WANTED, "Chase"))], None)])
 
@@ -172,8 +168,10 @@ def test_wait_for_sign_in_survives_transient_errors():
                 raise nxt
             return NS(link_sessions=nxt[0])
 
-    logs = []
-    sign_in = plaid_utils.wait_for_completed_session(NS(link=Flaky()), "link", require_public_token=True, log=logs.append, sleep=no_sleep)
+    with caplog.at_level("INFO", logger="bkfeed"):
+        sign_in = plaid_utils.wait_for_completed_session(NS(link=Flaky()), "link", require_public_token=True,
+                                                         sleep=no_sleep)
+    logs = [r.getMessage() for r in caplog.records]
     assert sign_in.link_session_id == "s2"
     assert any("retrying" in m for m in logs) and any("s1" in m for m in logs)
 
@@ -181,7 +179,7 @@ def test_wait_for_sign_in_survives_transient_errors():
 def test_wait_for_sign_in_times_out():
     ticks = iter(range(100))
     with pytest.raises(TimeoutError):
-        plaid_utils.wait_for_completed_session(fake_client([]), "link", require_public_token=True, timeout_s=3, log=quiet, sleep=no_sleep,
+        plaid_utils.wait_for_completed_session(fake_client([]), "link", require_public_token=True, timeout_s=3, sleep=no_sleep,
                               clock=lambda: next(ticks))
 
 
@@ -190,21 +188,21 @@ def test_wait_for_sign_in_times_out():
 
 def test_exchange_retries_timeouts_and_5xx():
     client = fake_client(failures=[httpx.ReadTimeout("t"), api_error(503)])
-    assert link.exchange_with_retry(client, "p", log=quiet, sleep=no_sleep).access_token == "access-sandbox-new"
+    assert link.exchange_with_retry(client, "p", sleep=no_sleep).access_token == "access-sandbox-new"
     assert client.item.exchanges == 3
 
 
 def test_exchange_does_not_retry_client_errors():
     client = fake_client(failures=[api_error(400, "INVALID_INPUT", "INVALID_PUBLIC_TOKEN")])
     with pytest.raises(ApiError):
-        link.exchange_with_retry(client, "p", log=quiet, sleep=no_sleep)
+        link.exchange_with_retry(client, "p", sleep=no_sleep)
     assert client.item.exchanges == 1
 
 
 def test_exchange_gives_up():
     client = fake_client(failures=[httpx.ReadTimeout("t")] * 3)
     with pytest.raises(link.LinkError, match="retrying is safe"):
-        link.exchange_with_retry(client, "p", attempts=3, log=quiet, sleep=no_sleep)
+        link.exchange_with_retry(client, "p", attempts=3, sleep=no_sleep)
 
 
 # --- complete_link --------------------------------------------------------------------------------------------------
@@ -213,7 +211,7 @@ def test_exchange_gives_up():
 def test_complete_link_saves_verifies_and_clears(secrets):
     secret_store.save_pending_link(secrets, "production", "chase", "link-1")
     client = fake_client([session("s1", public_token="public-x", institution=(WANTED, "Chase"))])
-    result = link.complete_link(secrets, "production", "chase", WANTED, client=client, log=quiet, sleep=no_sleep)
+    result = link.complete_link(secrets, "production", "chase", WANTED, client=client, sleep=no_sleep)
     assert result.verified and result.item_id == "item-new" and result.institution_name == "Chase"
     assert result.saved_in == secrets / secret_store.ITEMS_FILE
     assert secret_store.access_token(secrets, "production", "chase") == "access-sandbox-new"
@@ -227,7 +225,7 @@ def test_complete_link_wrong_bank_is_not_exchanged(secrets):
     secret_store.save_pending_link(secrets, "production", "chase", "link-1")
     client = fake_client([session("s1", public_token="public-x", institution=("ins_1", "Chase (Dopplebank)"))])
     with pytest.raises(link.WrongInstitutionError, match="no slot used"):
-        link.complete_link(secrets, "production", "chase", WANTED, client=client, log=quiet, sleep=no_sleep)
+        link.complete_link(secrets, "production", "chase", WANTED, client=client, sleep=no_sleep)
     assert client.item.exchanges == 0
     assert secret_store.pending_link(secrets) is None
     assert not secret_store.has_item(secrets, "production", "chase")
@@ -237,20 +235,20 @@ def test_complete_link_unknown_bank_needs_explicit_ok(secrets):
     secret_store.save_pending_link(secrets, "production", "chase", "link-1")
     client = fake_client([session("s1", public_token="public-x", institution=(None, None))])
     with pytest.raises(link.LinkError, match="accept_unknown_institution"):
-        link.complete_link(secrets, "production", "chase", WANTED, client=client, log=quiet, sleep=no_sleep)
+        link.complete_link(secrets, "production", "chase", WANTED, client=client, sleep=no_sleep)
     assert client.item.exchanges == 0
     assert secret_store.pending_link(secrets) is not None  # kept: can still be collected
-    result = link.complete_link(secrets, "production", "chase", WANTED, client=client, log=quiet, sleep=no_sleep,
+    result = link.complete_link(secrets, "production", "chase", WANTED, client=client, sleep=no_sleep,
                                 accept_unknown_institution=True)
     assert result.verified
 
 
 def test_complete_link_needs_matching_pending_session(secrets):
     with pytest.raises(link.LinkError, match="start_link first"):
-        link.complete_link(secrets, "production", "chase", WANTED, client=fake_client(), log=quiet)
+        link.complete_link(secrets, "production", "chase", WANTED, client=fake_client())
     secret_store.save_pending_link(secrets, "production", "wells-fargo", "link-1")
     with pytest.raises(link.LinkError, match="wells-fargo"):
-        link.complete_link(secrets, "production", "chase", WANTED, client=fake_client(), log=quiet)
+        link.complete_link(secrets, "production", "chase", WANTED, client=fake_client())
 
 
 def test_complete_link_falls_back_to_recovery_file(secrets, monkeypatch):
@@ -261,7 +259,7 @@ def test_complete_link_falls_back_to_recovery_file(secrets, monkeypatch):
 
     monkeypatch.setattr(secret_store, "save_item", broken_save)
     client = fake_client([session("s1", public_token="public-x", institution=(WANTED, "Chase"))])
-    result = link.complete_link(secrets, "production", "chase", WANTED, client=client, log=quiet, sleep=no_sleep)
+    result = link.complete_link(secrets, "production", "chase", WANTED, client=client, sleep=no_sleep)
     assert result.saved_in.name.startswith("RECOVERY-production-chase-")
     assert json.loads(result.saved_in.read_text())["access_token"] == "access-sandbox-new"
     assert secret_store.pending_link(secrets) is not None  # kept until the token is in items.json
@@ -346,7 +344,7 @@ def test_complete_link_resumes_after_save_without_exchanging(secrets):
                     institution="Chase")
     secret_store.save_pending_link(secrets, "production", "chase", "link-1")
     client = fake_client([session("s1", public_token="public-x", institution=(WANTED, "Chase"))])
-    result = link.complete_link(secrets, "production", "chase", WANTED, client=client, log=quiet, sleep=no_sleep)
+    result = link.complete_link(secrets, "production", "chase", WANTED, client=client, sleep=no_sleep)
     assert result.verified and result.institution_name == "Chase"
     assert client.item.exchanges == 0
     assert secret_store.pending_link(secrets) is None
@@ -360,20 +358,19 @@ def test_complete_link_verifies_recovery_copy_from_disk(secrets, monkeypatch):
     monkeypatch.setattr(secret_store, "access_token_from",
                         lambda path, env, label: read.append(path) or real_read(path, env, label))
     client = fake_client([session("s1", public_token="public-x", institution=(WANTED, "Chase"))])
-    result = link.complete_link(secrets, "production", "chase", WANTED, client=client, log=quiet, sleep=no_sleep)
+    result = link.complete_link(secrets, "production", "chase", WANTED, client=client, sleep=no_sleep)
     assert read == [result.saved_in] and result.saved_in.name.startswith("RECOVERY-")
     assert result.verified
 
 
-def test_complete_link_reports_unverified_when_disk_copy_unreadable(secrets, monkeypatch):
+def test_complete_link_reports_unverified_when_disk_copy_unreadable(secrets, monkeypatch, caplog):
     secret_store.save_pending_link(secrets, "production", "chase", "link-1")
     monkeypatch.setattr(secret_store, "access_token_from", lambda *a: (_ for _ in ()).throw(OSError("gone")))
     client = fake_client([session("s1", public_token="public-x", institution=(WANTED, "Chase"))])
-    logs = []
-    result = link.complete_link(secrets, "production", "chase", WANTED, client=client, log=logs.append,
-                                sleep=no_sleep)
+    with caplog.at_level("INFO", logger="bkfeed"):
+        result = link.complete_link(secrets, "production", "chase", WANTED, client=client, sleep=no_sleep)
     assert not result.verified and client.item.got == []
-    assert any("verifying it failed" in m for m in logs)
+    assert "verifying it failed" in caplog.text
 
 
 def test_complete_link_resumes_from_recovery_file_without_exchanging(secrets):
@@ -382,7 +379,7 @@ def test_complete_link_resumes_from_recovery_file_without_exchanging(secrets):
                   "institution": "Chase"})
     secret_store.save_pending_link(secrets, "production", "chase", "link-1")
     client = fake_client()
-    result = link.complete_link(secrets, "production", "chase", WANTED, client=client, log=quiet, sleep=no_sleep)
+    result = link.complete_link(secrets, "production", "chase", WANTED, client=client, sleep=no_sleep)
     assert result.verified and result.saved_in == secrets / secret_store.ITEMS_FILE
     assert client.item.exchanges == 0
     assert secret_store.access_token(secrets, "production", "chase") == "access-sandbox-new"
@@ -409,7 +406,7 @@ def test_complete_link_resume_writes_missing_backup(secrets):
     _drop_backups(secrets)  # the save stopped between items.json and the backup
     secret_store.save_pending_link(secrets, "production", "chase", "link-1")
     client = fake_client()
-    result = link.complete_link(secrets, "production", "chase", WANTED, client=client, log=quiet, sleep=no_sleep)
+    result = link.complete_link(secrets, "production", "chase", WANTED, client=client, sleep=no_sleep)
     assert result.verified and client.item.exchanges == 0
     assert secret_store.has_backup(secrets, "production", "chase")
     assert secret_store.pending_link(secrets) is None
@@ -421,7 +418,7 @@ def test_complete_link_resume_keeps_session_if_backup_still_fails(secrets, monke
     secret_store.save_pending_link(secrets, "production", "chase", "link-1")
     monkeypatch.setattr(secret_store, "_write_backup", lambda *a, **k: (_ for _ in ()).throw(OSError("disk full")))
     with pytest.raises(link.LinkError, match="backup is missing or not valid"):
-        link.complete_link(secrets, "production", "chase", WANTED, client=fake_client(), log=quiet, sleep=no_sleep)
+        link.complete_link(secrets, "production", "chase", WANTED, client=fake_client(), sleep=no_sleep)
     assert secret_store.pending_link(secrets) is not None
 
 
@@ -433,5 +430,5 @@ def test_complete_link_resume_keeps_session_if_backup_does_not_match(secrets):
     backup.chmod(0o400)
     secret_store.save_pending_link(secrets, "production", "chase", "link-1")
     with pytest.raises(link.LinkError, match="backup is missing or not valid"):
-        link.complete_link(secrets, "production", "chase", WANTED, client=fake_client(), log=quiet, sleep=no_sleep)
+        link.complete_link(secrets, "production", "chase", WANTED, client=fake_client(), sleep=no_sleep)
     assert secret_store.pending_link(secrets) is not None

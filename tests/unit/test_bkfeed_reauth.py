@@ -71,7 +71,7 @@ class FakeClient:
 def _run(secrets, client, **kwargs):
     session = reauth.start_reauth(secrets, "sandbox", "bank-a", client=client)
     clock = iter(range(0, 10_000, 5))
-    return session, reauth.complete_reauth(secrets, "sandbox", "bank-a", session, client=client, log=lambda m: None,
+    return session, reauth.complete_reauth(secrets, "sandbox", "bank-a", session, client=client,
                                            sleep=lambda s: None, clock=lambda: next(clock), **kwargs)
 
 
@@ -155,3 +155,14 @@ def test_cli_reauth_unknown_label(secrets, monkeypatch, capsys):
     monkeypatch.setattr(secret_store, "make_client", lambda path, env: FakeClient())
     assert cli.main(["reauth", "nope"]) == 1
     assert "never creates one" in capsys.readouterr().err
+
+
+def test_cli_sends_library_progress_to_stderr_once():
+    import logging
+
+    cli.setup_logging()
+    cli.setup_logging()  # idempotent: one handler, however often main() runs
+    logger = logging.getLogger("bkfeed")
+    ours = [h for h in logger.handlers if getattr(h, "_bkfeed", False)]
+    assert len(ours) == 1 and logger.level == logging.INFO
+    assert logging.getLogger("bkfeed.plaid_utils").getEffectiveLevel() == logging.INFO

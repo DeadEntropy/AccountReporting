@@ -74,7 +74,7 @@ def start_reauth(secrets_path: Path, env: str, label: str, *, client=None) -> Re
 
 def complete_reauth(secrets_path: Path, env: str, label: str, session: ReauthSession, *, client=None,
                     timeout_s: float = plaid_utils.URL_LIFETIME_S, every_s: float = 5,
-                    log: Callable[[str], None] = print, sleep: Callable[[float], None] = time.sleep,
+                    sleep: Callable[[float], None] = time.sleep,
                     clock: Callable[[], float] = time.monotonic) -> ReauthResult:
     """Wait for the sign-in, then read the connection's state with /item/get to show whether it is repaired."""
     if (session.env, session.label) != (env, label):
@@ -82,7 +82,7 @@ def complete_reauth(secrets_path: Path, env: str, label: str, session: ReauthSes
     client = client or secret_store.make_client(secrets_path, env)
     # Update mode yields no public token: any recorded success completes the session.
     done = plaid_utils.wait_for_completed_session(
-        client, session.link_token, require_public_token=False, timeout_s=timeout_s, every_s=every_s, log=log,
+        client, session.link_token, require_public_token=False, timeout_s=timeout_s, every_s=every_s,
         sleep=sleep, clock=clock,
         timeout_message="No completed sign-in before the URL expired. Nothing changed: run reauth again.",
     )

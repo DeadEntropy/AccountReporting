@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import logging
 import shlex
 import sys
 
@@ -95,8 +96,7 @@ def _cmd_reauth(settings: config.Settings, args: argparse.Namespace, command_pre
     print(f"  {session.url}")
     print("Waiting for the sign-in (Ctrl+C to stop: nothing changes)...")
     try:
-        result = reauth.complete_reauth(settings.secrets_path, env, label, session,
-                                        log=lambda msg: print(f"  {msg}"))
+        result = reauth.complete_reauth(settings.secrets_path, env, label, session)
     except KeyboardInterrupt:
         print("Stopped: nothing changed. Run reauth again for a fresh link.", file=sys.stderr)
         return 1
@@ -158,7 +158,20 @@ def _requested_command(argv: list[str] | None) -> str | None:
     return known.command
 
 
+def setup_logging() -> None:
+    """Where bkfeed's diagnostics go (progress, retries, warnings from the library modules): stderr, plain, from
+    INFO. Command results are printed to stdout by the commands themselves. Idempotent."""
+    logger = logging.getLogger("bkfeed")
+    if not any(getattr(h, "_bkfeed", False) for h in logger.handlers):
+        handler = logging.StreamHandler(sys.stderr)
+        handler.setFormatter(logging.Formatter("  %(message)s"))
+        handler._bkfeed = True
+        logger.addHandler(handler)
+    logger.setLevel(logging.INFO)
+
+
 def main(argv: list[str] | None = None) -> int:
+    setup_logging()
     command = _requested_command(argv)
     if command in LINK_COMMANDS:
         print(LINK_REFUSED.format(command=command), file=sys.stderr)

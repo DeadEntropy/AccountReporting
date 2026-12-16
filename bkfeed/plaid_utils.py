@@ -6,6 +6,7 @@ completed sign-in belongs to `link` (exchange a new connection's token) or `reau
 
 from __future__ import annotations
 
+import logging
 import time
 from dataclasses import dataclass
 from typing import Callable
@@ -26,6 +27,8 @@ CLIENT_NAME = "Homelab Finance"
 CLIENT_USER_ID = "homelab-finance-poc"  # opaque, no personal data; kept so existing Link sessions stay consistent
 COUNTRY_CODES = ["US"]
 URL_LIFETIME_S = 1800
+
+log = logging.getLogger(__name__)
 
 
 def plaid_error(exc: ApiError) -> dict:
@@ -98,7 +101,7 @@ def find_completed_session(client, link_token: str, *,
 
 def wait_for_completed_session(client, link_token: str, *, require_public_token: bool,
                                timeout_s: float = URL_LIFETIME_S, every_s: float = 5,
-                               log: Callable[[str], None] = print, sleep: Callable[[float], None] = time.sleep,
+                               sleep: Callable[[float], None] = time.sleep,
                                clock: Callable[[], float] = time.monotonic,
                                timeout_message: str = "No completed sign-in yet.") -> CompletedSession:
     """Poll the Link session until a sign-in completes. Transient errors and abandoned attempts keep it waiting
@@ -108,13 +111,13 @@ def wait_for_completed_session(client, link_token: str, *, require_public_token:
         try:
             done, exited = find_completed_session(client, link_token, require_public_token=require_public_token)
         except (ApiError, httpx.TransportError) as exc:
-            log(f"status check failed ({describe_error(exc)}); retrying...")
+            log.warning("status check failed (%s); retrying...", describe_error(exc))
             sleep(every_s)
             continue
         if done:
             return done
         for sid in [s for s in exited if s not in reported]:
-            log(f"A sign-in attempt ended without completing (link_session_id {sid}); still waiting...")
+            log.info("A sign-in attempt ended without completing (link_session_id %s); still waiting...", sid)
             reported.add(sid)
         sleep(every_s)
     raise TimeoutError(timeout_message)

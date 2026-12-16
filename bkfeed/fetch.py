@@ -22,7 +22,7 @@ PAGE_SIZE = 500
 MAX_PAGINATION_RESTARTS = 10
 MUTATION_DURING_PAGINATION = "TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION"
 
-log = logging.getLogger("bkfeed")
+log = logging.getLogger(__name__)
 
 
 class FetchError(RuntimeError):

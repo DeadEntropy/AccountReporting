@@ -27,6 +27,7 @@ Guards, all in code:
 
 from __future__ import annotations
 
+import logging
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -41,6 +42,8 @@ from bkfeed.plaid_utils import COUNTRY_CODES, URL_LIFETIME_S, describe_error, pl
 
 PRODUCTS = ["transactions"]  # never auth / identity / transfer: the connection stays read-only
 DAYS_REQUESTED = 730  # Plaid's maximum; some banks give less (Capital One: 90 days)
+log = logging.getLogger(__name__)
+
 SANDBOX_TEST_INSTITUTION = "ins_109508"  # First Platypus Bank
 
 
@@ -150,7 +153,7 @@ def start_link(secrets_path: Path, env: str, label: str, institution_id: str, *,
     return LinkSession(env, label, institution_id, response.hosted_link_url, URL_LIFETIME_S)
 
 
-def exchange_with_retry(client, public_token: str, *, attempts: int = 5, log: Callable[[str], None] = print,
+def exchange_with_retry(client, public_token: str, *, attempts: int = 5,
                         sleep: Callable[[float], None] = time.sleep):
     """Exchange the public token. Retrying is safe: re-exchanging the same public token (within its 30 minutes)
     returns the SAME access token and never creates a second Item. Client errors (4xx) are not retried."""
@@ -166,7 +169,7 @@ def exchange_with_retry(client, public_token: str, *, attempts: int = 5, log: Ca
             err = describe_error(exc)
         if i < attempts:
             wait = min(2 ** i, 30)
-            log(f"exchange attempt {i} failed ({err}); retrying in {wait} s...")
+            log.warning("exchange attempt %d failed (%s); retrying in %d s...", i, err, wait)
             sleep(wait)
     raise LinkError("Exchange failed repeatedly. Call complete_link again within 30 min of signing in: "
                     "retrying is safe.")
@@ -174,7 +177,7 @@ def exchange_with_retry(client, public_token: str, *, attempts: int = 5, log: Ca
 
 def complete_link(secrets_path: Path, env: str, label: str, institution_id: str, *, client=None,
                   accept_unknown_institution: bool = False, timeout_s: float = URL_LIFETIME_S,
-                  log: Callable[[str], None] = print, sleep: Callable[[float], None] = time.sleep) -> LinkResult:
+                  sleep: Callable[[float], None] = time.sleep) -> LinkResult:
     """Wait for the sign-in of the pending session, check the bank, exchange, save the token, verify it.
 
     Safe to call again after any error or interruption, within 30 minutes of signing in: the session is read from
@@ -188,29 +191,29 @@ def complete_link(secrets_path: Path, env: str, label: str, institution_id: str,
     client = client or secret_store.make_client(secrets_path, env)
     if secret_store.has_item(secrets_path, env, label):
         # An earlier call saved the token but stopped before the end: finish it, without exchanging again.
-        log("Token already saved for this connection: verifying it and finishing.")
+        log.info("Token already saved for this connection: verifying it and finishing.")
         try:
             if secret_store.ensure_backup(secrets_path, env, label):
-                log("Its write-once backup was missing: written now.")
+                log.info("Its write-once backup was missing: written now.")
         except Exception as exc:  # noqa: BLE001 -- keep the session: the save is not complete without its backup
             raise LinkError(f"The token is in items.json but its backup is missing or not valid and could not be fixed "
                             f"({describe_error(exc)}). Fix the cause and call complete_link again (no new exchange); "
                             "a damaged backup is never replaced automatically.") from exc
         return _finish(secrets_path, env, label, client, secrets_path / secret_store.ITEMS_FILE,
-                       secret_store.item_summary(secrets_path, env, label), log)
+                       secret_store.item_summary(secrets_path, env, label))
     if secret_store.has_recovery(secrets_path, env, label) and not secret_store.has_backup(secrets_path, env, label):
         # The token was saved only to a RECOVERY file: put it into items.json, without exchanging again.
-        log("Token found in a recovery file: saving it to items.json and finishing.")
+        log.info("Token found in a recovery file: saving it to items.json and finishing.")
         meta = secret_store.save_from_recovery(secrets_path, env, label)
-        return _finish(secrets_path, env, label, client, secrets_path / secret_store.ITEMS_FILE, meta, log)
+        return _finish(secrets_path, env, label, client, secrets_path / secret_store.ITEMS_FILE, meta)
     _refuse_if_stored(secrets_path, env, label)
 
     sign_in = plaid_utils.wait_for_completed_session(
-        client, pending["link_token"], require_public_token=True, timeout_s=timeout_s, log=log, sleep=sleep,
+        client, pending["link_token"], require_public_token=True, timeout_s=timeout_s, sleep=sleep,
         timeout_message="No completed sign-in yet. Call complete_link again to keep waiting.",
     )
-    log(f"Sign-in completed (link_session_id {sign_in.link_session_id}) at {sign_in.institution_name or '?'} "
-        f"({sign_in.institution_id or 'unknown'})")
+    log.info("Sign-in completed (link_session_id %s) at %s (%s)", sign_in.link_session_id,
+             sign_in.institution_name or "?", sign_in.institution_id or "unknown")
 
     # Check the bank BEFORE exchanging: the exchange is what uses a Trial slot.
     if sign_in.institution_id is None and not accept_unknown_institution:
@@ -225,24 +228,24 @@ def complete_link(secrets_path: Path, env: str, label: str, institution_id: str,
             f"Signed in to {sign_in.institution_name or '?'} ({sign_in.institution_id}), not {institution_id}. "
             "NOT exchanged: no slot used. Call start_link again and pick the right bank."
         )
-    log("Bank matches; exchanging...")
+    log.info("Bank matches; exchanging...")
 
-    exchange = exchange_with_retry(client, sign_in.public_token, log=log, sleep=sleep)
+    exchange = exchange_with_retry(client, sign_in.public_token, sleep=sleep)
     saved_in = secret_store.save_item_safely(secrets_path, env, label, access_token=exchange.access_token,
                                       item_id=exchange.item_id, institution=sign_in.institution_name)
     return _finish(secrets_path, env, label, client, saved_in,
-                   {"item_id": exchange.item_id, "institution": sign_in.institution_name}, log)
+                   {"item_id": exchange.item_id, "institution": sign_in.institution_name})
 
 
-def _finish(secrets_path: Path, env: str, label: str, client, saved_in: Path, meta: dict,
-            log: Callable[[str], None]) -> LinkResult:
+def _finish(secrets_path: Path, env: str, label: str, client, saved_in: Path, meta: dict) -> LinkResult:
     """Prove the token works with /item/get, using the copy read back from the file that holds it (never the one in
     memory), then clear the pending session once the token is in items.json."""
     try:
         token = secret_store.access_token_from(saved_in, env, label)
         verified = client.item.get(access_token=token).item.item_id == meta["item_id"]
     except (ApiError, httpx.TransportError, OSError, KeyError, ValueError, RuntimeError) as exc:
-        log(f"Token saved in {saved_in.name}, but verifying it failed ({describe_error(exc)}); check it later.")
+        log.warning("Token saved in %s, but verifying it failed (%s); check it later.", saved_in.name,
+                    describe_error(exc))
         verified = False
     if saved_in == secrets_path / secret_store.ITEMS_FILE:
         secret_store.clear_pending_link(secrets_path)
