@@ -1,4 +1,9 @@
-"""Raw Plaid files: one folder per connection per fetch, append-only.
+"""Raw Plaid files: how fetched data lands on disk, and how it is found and read back.
+
+This module is the file format shared by `bkfeed` (which writes it, through `fetch.py`) and, later, the `bkanalysis`
+Plaid source (which only reads it). It never talks to Plaid and never touches secrets.
+
+One folder per connection per fetch, append-only:
 
     $PLAID_PATH/<env>/<label>/<YYYYMMDDTHHMMSSZ>/
         transactions_sync.json   every /transactions/sync page of the fetch, verbatim, in order
@@ -8,6 +13,10 @@
 
 A folder is built under a hidden temporary name and renamed when complete, so a folder without a dot prefix is
 always complete. Folders are never edited or deleted. The next sync cursor is the newest folder's `cursor_after`.
+
+Why keep the responses verbatim and forever: replaying every folder in order rebuilds the current transactions at any
+time, so a lost output or a changed transform never needs Plaid again, and history a bank no longer serves (Capital
+One keeps only ~90 days) is not lost.
 """
 
 from __future__ import annotations
@@ -20,27 +29,31 @@ import os
 import shutil
 from pathlib import Path
 
-FOLDER_TIME_FORMAT = "%Y%m%dT%H%M%SZ"
-MANIFEST = "manifest.json"
-TOKEN_MARKERS = ("access-sandbox-", "access-development-", "access-production-")
+FOLDER_TIME_FORMAT = "%Y%m%dT%H%M%SZ"  # UTC; sorts in time order as plain text
+MANIFEST = "manifest.json"  # written last: a folder with a manifest is complete
+TOKEN_MARKERS = ("access-sandbox-", "access-development-", "access-production-")  # how Plaid access tokens start
 
 
 class FetchLockedError(RuntimeError):
-    pass
+    """Another fetch is running on the same data folder."""
 
 
 def connection_dir(plaid_path: Path, env: str, label: str) -> Path:
+    """Folder holding every fetch of one connection: <plaid_path>/<env>/<label>."""
     return plaid_path / env / label
 
 
 def list_fetches(conn_dir: Path) -> list[Path]:
-    """Complete fetch folders of a connection, oldest first."""
+    """Complete fetch folders of a connection, oldest first (the order to replay them in).
+
+    Skipped: hidden folders (a fetch still being written, or one left by a crash) and folders without a manifest."""
     if not conn_dir.is_dir():
         return []
     return sorted(p for p in conn_dir.iterdir() if p.is_dir() and not p.name.startswith(".") and (p / MANIFEST).exists())
 
 
 def read_manifest(fetch_dir: Path) -> dict:
+    """The fetch's metadata: time, cursors before/after, counts, accounts, request IDs, SDK and API versions."""
     return json.loads((fetch_dir / MANIFEST).read_text(encoding="utf-8"))
 
 
@@ -53,6 +66,7 @@ def latest_cursor(conn_dir: Path) -> str | None:
 
 
 def _dumps(name: str, data) -> str:
+    """JSON text of one file, refused if it contains anything that looks like an access token."""
     text = json.dumps(data, indent=1, ensure_ascii=False)
     if any(marker in text for marker in TOKEN_MARKERS):  # belt and braces: Plaid responses never hold the token
         raise RuntimeError(f"Refusing to write {name}: it contains an access token.")
@@ -60,6 +74,7 @@ def _dumps(name: str, data) -> str:
 
 
 def _write_file(path: Path, text: str) -> None:
+    """Create a new file ("x": fails if it exists) and force its content to disk before returning."""
     with open(path, "x", encoding="utf-8") as f:
         f.write(text)
         f.flush()
@@ -67,6 +82,7 @@ def _write_file(path: Path, text: str) -> None:
 
 
 def _fsync_dir(path: Path) -> None:
+    """Force a folder's entries (files created or renamed in it) to disk, so they survive a power cut."""
     fd = os.open(path, os.O_RDONLY)
     try:
         os.fsync(fd)
@@ -75,7 +91,15 @@ def _fsync_dir(path: Path) -> None:
 
 
 def write_fetch_to_disk(conn_dir: Path, when: dt.datetime, files: dict[str, object], manifest: dict) -> Path:
-    """Write one complete fetch folder atomically and return its path. `files` maps file names to JSON data."""
+    """Save one fetch as a new folder, complete or not at all, and return its path.
+
+    `files` maps file names to JSON data (the Plaid responses); `manifest` is the fetch's metadata. Steps:
+    1. name the folder after `when` in UTC, and refuse if it exists (fetches are never overwritten) or would sort
+       before the latest fetch (the order of names is the replay order and gives the next cursor);
+    2. write every file, manifest last, into a hidden temporary folder, each forced to disk, refusing any token;
+    3. rename the temporary folder to its final name in one step, so readers see all of it or nothing;
+    4. on any failure before the rename (Ctrl+C included), delete the temporary folder and re-raise.
+    """
     conn_dir.mkdir(parents=True, exist_ok=True)
     final = conn_dir / when.astimezone(dt.timezone.utc).strftime(FOLDER_TIME_FORMAT)
     if final.exists():
@@ -87,6 +111,7 @@ def write_fetch_to_disk(conn_dir: Path, when: dt.datetime, files: dict[str, obje
         raise RuntimeError(
             f"Fetch time {final.name} is not after the latest fetch {fetches[-1].name} (clock moved backwards?); not written."
         )
+    # Hidden name (leading dot): list_fetches() ignores it until it is renamed. The PID keeps it unique per process.
     tmp = conn_dir / f".tmp-{final.name}-{os.getpid()}"
     tmp.mkdir()
     try:
@@ -95,7 +120,7 @@ def write_fetch_to_disk(conn_dir: Path, when: dt.datetime, files: dict[str, obje
         for name, text in texts.items():
             _write_file(tmp / name, text)
         _fsync_dir(tmp)
-        os.rename(tmp, final)
+        os.rename(tmp, final)  # atomic on the same filesystem: the folder appears complete, all at once
     except BaseException:
         shutil.rmtree(tmp, ignore_errors=True)
         raise
@@ -108,7 +133,10 @@ def write_fetch_to_disk(conn_dir: Path, when: dt.datetime, files: dict[str, obje
 
 @contextlib.contextmanager
 def fetch_lock(plaid_path: Path):
-    """One fetch at a time per data folder (scheduled and manual fetches share it)."""
+    """One fetch at a time per data folder: the scheduled job and a manual `bkfeed fetch` share it.
+
+    Does not wait: if another fetch holds the lock, raises FetchLockedError at once. The lock is released when the
+    block ends, also on errors, and by the system if the process dies. The `.lock` file itself is left in place."""
     plaid_path.mkdir(parents=True, exist_ok=True)
     with open(plaid_path / ".lock", "a", encoding="utf-8") as f:
         try:

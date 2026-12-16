@@ -88,20 +88,23 @@ def _fetch_unlocked(settings: Settings, label: str, *, client=None, now: dt.date
         raise FetchError(f"Connection {label!r} is disabled in bkconfig.ini (enabled = false).")
 
     env = settings.environment
+    # Where the last fetch stopped: the newest stored folder's cursor (None = first fetch, full history).
     conn_dir = raw_files_handler.connection_dir(settings.plaid_path, env, label)
     cursor_before = raw_files_handler.latest_cursor(conn_dir)
     started = now or dt.datetime.now(dt.timezone.utc)
 
     client = client or secret_store.make_client(settings.secrets_path, env)
     token = secret_store.access_token(settings.secrets_path, env, label)
+    # Three read-only calls: what changed since the cursor, current balances, connection status (errors, consent).
     try:
         pages, cursor_after = _sync_pages(client, token, cursor_before)
         accounts = _raw(client.accounts.get(access_token=token))
         item = _raw(client.item.get(access_token=token))
     finally:
-        del token
+        del token  # don't keep the token around longer than the calls need it
 
     counts = {k: sum(len(p[k]) for p in pages) for k in ("added", "modified", "removed")}
+    # Metadata saved with the fetch: enough to audit it and to continue from cursor_after next time.
     manifest = {
         "format": 1,
         "fetched_at": started.isoformat(timespec="seconds"),
@@ -121,6 +124,7 @@ def _fetch_unlocked(settings: Settings, label: str, *, client=None, now: dt.date
         "plaid_python": getattr(plaid, "__version__", None),
         "api_version": secret_store.API_VERSION,
     }
+    # Written even when nothing changed: the balances are new, and the folder proves the fetch happened.
     folder = raw_files_handler.write_fetch_to_disk(
         conn_dir,
         started,

@@ -1,5 +1,14 @@
 """Secrets folder: Plaid credentials (`.env`), access tokens (`items.json`) and their backups.
 
+The only module that touches secrets: everything else gets a Plaid client or a token through it, so the safety rules
+below are enforced in one place.
+
+Two sides:
+- Read side (`make_client`, `access_token`, `has_item`, `list_items`, `stored_anywhere`...): used by `fetch` every
+  day, which is why the scheduled container can mount the folder read-only.
+- Write side (`save_item_safely`, backups, recovery files, the pending Link session, `restore_from_backup`): used only
+  by `bkfeed.link`, i.e. when a person links a bank from a notebook.
+
 Layout of the secrets folder (local disk, directory 700, files 600):
 
     .env                  PLAID_CLIENT_ID, PLAID_SECRET_SANDBOX, PLAID_SECRET_PRODUCTION
@@ -52,11 +61,11 @@ ENV_TEMPLATE = (
 
 
 class InsecureSecretsError(RuntimeError):
-    pass
+    """A secrets file or folder is not safe to use (permissions, owner, symlink or network filesystem)."""
 
 
 class MissingSecretError(RuntimeError):
-    pass
+    """A credential needed for the requested environment is absent from `.env`."""
 
 
 class TokenNotSavedError(RuntimeError):
@@ -126,6 +135,7 @@ def credentials_status(secrets_path: Path) -> dict[str, str]:
 
 
 def _credentials(secrets_path: Path) -> dict[str, str]:
+    """Non-empty values of `.env`, after checking the folder and the file. Kept in memory, never in os.environ."""
     check_secure(secrets_path, is_dir=True)
     env_file = secrets_path / ".env"
     check_secure(env_file)
@@ -159,7 +169,11 @@ def make_client(secrets_path: Path, env: str) -> Plaid:
     )
 
 
+# --- Reading (fetch and link) -------------------------------------------------------------------------------------
+
+
 def _read_items(secrets_path: Path) -> dict:
+    """items.json as a dict ({} if it doesn't exist yet), after checking the folder and the file."""
     check_secure(secrets_path, is_dir=True)
     items_file = secrets_path / ITEMS_FILE
     if not items_file.exists():
@@ -169,6 +183,7 @@ def _read_items(secrets_path: Path) -> dict:
 
 
 def has_item(secrets_path: Path, env: str, label: str) -> bool:
+    """Whether items.json holds a token for env/label."""
     return label in _read_items(secrets_path).get(env, {})
 
 
@@ -275,6 +290,7 @@ def _items_lock(secrets_path: Path):
 
 
 def _tokens(data: dict) -> dict[tuple[str, str], str]:
+    """{(env, label): token} of an items.json dict: what the write guard compares before and after."""
     return {(env, label): v["access_token"] for env, items in data.items() for label, v in items.items()}
 
 
@@ -288,6 +304,7 @@ def _write_items(secrets_path: Path, data: dict) -> None:
 
 
 def _backup_path(secrets_path: Path, env: str, label: str, item_id: str) -> Path:
+    """Where the write-once backup of a connection's token lives: token-backups/<env>-<label>-<item_id>.json."""
     return secrets_path / BACKUP_DIR / f"{env}-{label}-{item_id}.json"
 
 
@@ -310,6 +327,7 @@ def _write_backup(secrets_path: Path, env: str, label: str, entry: dict) -> Path
 
 
 def _now() -> str:
+    """Current UTC time as ISO 8601, to the second (for created_at fields)."""
     return dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
 
 
@@ -399,6 +417,8 @@ def restore_from_backup(secrets_path: Path, env: str, label: str) -> None:
 
 
 def save_pending_link(secrets_path: Path, env: str, label: str, link_token: str) -> None:
+    """Record the Link session of a link in progress, before anyone signs in. One at a time: replaces any earlier
+    one (start_link first checks that the earlier one holds no completed sign-in)."""
     _write_private(secrets_path / PENDING_FILE,
                    {"env": env, "label": label, "link_token": link_token, "created_at": _now()})
 
@@ -415,5 +435,6 @@ def pending_link(secrets_path: Path) -> dict | None:
 
 
 def clear_pending_link(secrets_path: Path) -> None:
+    """Forget the pending Link session (link finished, or sign-in abandoned). Doing it when there is none is fine."""
     (secrets_path / PENDING_FILE).unlink(missing_ok=True)
     _fsync_dir(secrets_path)
