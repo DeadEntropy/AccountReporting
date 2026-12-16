@@ -4,7 +4,7 @@ Deliberately **not exposed in the command line**: on the Plaid Trial plan every 
 slots, and removing a connection does not free its slot. Linking is rare and done by hand, from a notebook, so a
 mistyped command or a scheduled job can never create a connection. The steps are:
 
-    client = store.make_client(secrets_path, env)
+    client = secret_store.make_client(secrets_path, env)
     info = check_institution(client, "ins_56")                     # read-only: status, OAuth, transactions support
     session = start_link(secrets_path, env, label, "ins_56", client=client)
     # open session.url in a desktop browser, pick the bank, sign in, tick every account
@@ -35,7 +35,7 @@ from typing import Callable
 import httpx
 from plaid.core.api_error import ApiError
 
-from bkfeed import store
+from bkfeed import secret_store
 from bkfeed.config import ENVIRONMENTS, LABEL_PATTERN
 from bkfeed.fetch import plaid_error
 
@@ -109,11 +109,12 @@ def _check_target(env: str, label: str) -> None:
 
 
 def _refuse_if_stored(secrets_path: Path, env: str, label: str) -> None:
-    found = store.stored_anywhere(secrets_path, env, label)
+    found = secret_store.stored_anywhere(secrets_path, env, label)
     if found:
         raise LinkError(
             f"A token for {env}/{label} is already stored ({', '.join(found)}): not creating another connection "
-            "(Trial slots are never freed). Use store.restore_from_backup, or update mode for a re-authentication."
+            "(Trial slots are never freed). Use secret_store.restore_from_backup, or update mode for a "
+            "re-authentication."
         )
 
 
@@ -160,16 +161,16 @@ def _refuse_if_collectable(secrets_path: Path, pending: dict, client) -> None:
     confirms has no completed sign-in, or no longer accepts, may be replaced; a transient error keeps it."""
     where = f"{pending['env']}/{pending['label']}"
     try:
-        client = client or store.make_client(secrets_path, pending["env"])
+        client = client or secret_store.make_client(secrets_path, pending["env"])
         done, _ = find_sign_in(client, pending["link_token"])
     except ApiError as exc:
         if plaid_error(exc).get("error_code") in EXPIRED_LINK_ERRORS:
             return  # expired: nothing left to collect
         raise LinkError(f"Could not check the pending Link session ({where}): {describe_error(exc)}. Try again; "
-                        "if it was abandoned, store.clear_pending_link(secrets_path) removes it.") from exc
-    except (httpx.TransportError, store.MissingSecretError) as exc:
+                        "if it was abandoned, secret_store.clear_pending_link(secrets_path) removes it.") from exc
+    except (httpx.TransportError, secret_store.MissingSecretError) as exc:
         raise LinkError(f"Could not check the pending Link session ({where}): {describe_error(exc)}. Try again; "
-                        "if it was abandoned, store.clear_pending_link(secrets_path) removes it.") from exc
+                        "if it was abandoned, secret_store.clear_pending_link(secrets_path) removes it.") from exc
     if done:
         raise LinkError(f"The pending Link session ({where}) already has a completed sign-in: collect it with "
                         "complete_link first.")
@@ -183,10 +184,10 @@ def start_link(secrets_path: Path, env: str, label: str, institution_id: str, *,
     (collect that one with complete_link instead)."""
     _check_target(env, label)
     _refuse_if_stored(secrets_path, env, label)
-    client = client or store.make_client(secrets_path, env)
+    client = client or secret_store.make_client(secrets_path, env)
 
-    pending = store.pending_link(secrets_path)
-    if pending and not store.has_item(secrets_path, pending["env"], pending["label"]):
+    pending = secret_store.pending_link(secrets_path)
+    if pending and not secret_store.has_item(secrets_path, pending["env"], pending["label"]):
         _refuse_if_collectable(secrets_path, pending, client if pending["env"] == env else None)
 
     response = client.link.create_token(
@@ -198,7 +199,7 @@ def start_link(secrets_path: Path, env: str, label: str, institution_id: str, *,
         transactions={"days_requested": days_requested},
         hosted_link={"url_lifetime_seconds": URL_LIFETIME_S},
     )
-    store.save_pending_link(secrets_path, env, label, response.link_token)  # BEFORE anyone signs in
+    secret_store.save_pending_link(secrets_path, env, label, response.link_token)  # BEFORE anyone signs in
     return LinkSession(env, label, institution_id, response.hosted_link_url, URL_LIFETIME_S)
 
 
@@ -253,17 +254,17 @@ def complete_link(secrets_path: Path, env: str, label: str, institution_id: str,
     Safe to call again after any error or interruption, within 30 minutes of signing in: the session is read from
     disk, and a repeated exchange returns the same token."""
     _check_target(env, label)
-    pending = store.pending_link(secrets_path)
+    pending = secret_store.pending_link(secrets_path)
     if not pending:
         raise LinkError("No pending Link session: call start_link first.")
     if (pending["env"], pending["label"]) != (env, label):
         raise LinkError(f"The pending Link session is for {pending['env']}/{pending['label']}, not {env}/{label}.")
-    client = client or store.make_client(secrets_path, env)
-    if store.has_item(secrets_path, env, label):
+    client = client or secret_store.make_client(secrets_path, env)
+    if secret_store.has_item(secrets_path, env, label):
         # An earlier call saved the token but stopped before the end: finish it, without exchanging again.
         log("Token already saved for this connection: verifying it and finishing.")
-        return _finish(secrets_path, env, label, client, secrets_path / store.ITEMS_FILE,
-                       store.item_summary(secrets_path, env, label), log)
+        return _finish(secrets_path, env, label, client, secrets_path / secret_store.ITEMS_FILE,
+                       secret_store.item_summary(secrets_path, env, label), log)
     _refuse_if_stored(secrets_path, env, label)
 
     sign_in = wait_for_sign_in(client, pending["link_token"], timeout_s=timeout_s, log=log, sleep=sleep)
@@ -278,7 +279,7 @@ def complete_link(secrets_path: Path, env: str, label: str, institution_id: str,
             "signing in."
         )
     if sign_in.institution_id is not None and sign_in.institution_id != institution_id:
-        store.clear_pending_link(secrets_path)  # abandon this sign-in: start_link can create a fresh URL
+        secret_store.clear_pending_link(secrets_path)  # abandon this sign-in: start_link can create a fresh URL
         raise WrongInstitutionError(
             f"Signed in to {sign_in.institution_name or '?'} ({sign_in.institution_id}), not {institution_id}. "
             "NOT exchanged: no slot used. Call start_link again and pick the right bank."
@@ -286,7 +287,7 @@ def complete_link(secrets_path: Path, env: str, label: str, institution_id: str,
     log("Bank matches; exchanging...")
 
     exchange = exchange_with_retry(client, sign_in.public_token, log=log, sleep=sleep)
-    saved_in = store.save_item_safely(secrets_path, env, label, access_token=exchange.access_token,
+    saved_in = secret_store.save_item_safely(secrets_path, env, label, access_token=exchange.access_token,
                                       item_id=exchange.item_id, institution=sign_in.institution_name)
     exchange_item_id = exchange.item_id
 
@@ -300,14 +301,14 @@ def _finish(secrets_path: Path, env: str, label: str, client, saved_in: Path, me
     """Prove the token works with /item/get, using the copy read back from the file that holds it (never the one in
     memory), then clear the pending session once the token is in items.json."""
     try:
-        token = store.access_token_from(saved_in, env, label)
+        token = secret_store.access_token_from(saved_in, env, label)
         verified = client.item.get(access_token=token).item.item_id == meta["item_id"]
         del token
     except (ApiError, httpx.TransportError, OSError, KeyError, ValueError, RuntimeError) as exc:
         log(f"Token saved in {saved_in.name}, but verifying it failed ({describe_error(exc)}); check it later.")
         verified = False
-    if saved_in == secrets_path / store.ITEMS_FILE:
-        store.clear_pending_link(secrets_path)
+    if saved_in == secrets_path / secret_store.ITEMS_FILE:
+        secret_store.clear_pending_link(secrets_path)
     return LinkResult(env, label, meta["item_id"], meta.get("institution"), saved_in, verified)
 
 
@@ -316,12 +317,12 @@ def link_sandbox(secrets_path: Path, label: str, *, institution_id: str = SANDBO
     """Sandbox only: create a fake connection without any sign-in (/sandbox/public_token/create). Builds its own
     sandbox client (pass one only in tests). Returns None if the label is already linked (nothing to do)."""
     _check_target("sandbox", label)
-    if store.stored_anywhere(secrets_path, "sandbox", label):
+    if secret_store.stored_anywhere(secrets_path, "sandbox", label):
         return None
-    client = client or store.make_client(secrets_path, "sandbox")
+    client = client or secret_store.make_client(secrets_path, "sandbox")
     public = client.sandbox.create_public_token(institution_id=institution_id, initial_products=PRODUCTS)
     exchange = client.item.exchange_public_token(public_token=public.public_token)
     name = check_institution(client, institution_id).name
-    saved_in = store.save_item_safely(secrets_path, "sandbox", label, access_token=exchange.access_token,
+    saved_in = secret_store.save_item_safely(secrets_path, "sandbox", label, access_token=exchange.access_token,
                                       item_id=exchange.item_id, institution=name)
     return LinkResult("sandbox", label, exchange.item_id, name, saved_in, verified=False)

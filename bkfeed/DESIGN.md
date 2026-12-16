@@ -45,15 +45,15 @@ The CLI is a thin layer; the logic lives in plain modules that the CLI, the sche
 
 ```
 bkfeed/
-  __main__.py    python -m bkfeed → cli.main()
-  cli.py         parse arguments, call one function, print the result. No logic
-  config.py      bkconfig.ini + path environment variables
-  store.py       secrets folder checks, token store, backups, recovery files, pending Link session
-  link.py        check_institution(), start_link(), complete_link(), link_sandbox(): library only, see "Linking"
-  fetch.py       fetch(label) → one raw folder
-  raw_files_handler.py  write (atomic) and read raw folders; newest cursor; run lock
-  daily.py       run_daily(): fetch every enabled connection, then the bkanalysis build
-  scheduler.py   serve(): sleep until the next run time, call run_daily() in-process, repeat
+  __main__.py           python -m bkfeed → cli.main()
+  cli.py                parse arguments, call one function, print the result. No logic
+  config.py             bkconfig.ini + path environment variables
+  secret_store.py       secrets folder checks, token store, backups, recovery files, pending Link session
+  link.py               check_institution(), start_link(), complete_link(), link_sandbox(): library only, see "Linking"
+  fetch.py              fetch(label) → one raw folder
+  raw_files_handler.py  write (atomic) and read raw folders; newest cursor; fetch lock
+  daily.py              run_daily(): fetch every enabled connection, then the bkanalysis build
+  scheduler.py          serve(): sleep until the next run time, call run_daily() in-process, repeat
 ```
 
 - `bkfeed` may import `bkanalysis` (for the build step in `run_daily()`); never the other way round.
@@ -92,7 +92,7 @@ start one. The functions are tracked and tested here, and a notebook (outside th
 | `complete_link(secrets, env, label, institution_id)` | Polls the session (every attempt, not only the first), checks the bank **before** the exchange (a wrong pick is discarded: no slot used), exchanges with retries (safe: same public token gives the same access token), saves the token (`save_item_safely`), verifies it with `/item/get` using the copy read back from disk, clears the session. Safe to call again within 30 minutes of signing in, also after a crash: this replaces `resume-link`. If the token was already saved by an interrupted call, it only verifies and finishes (no second exchange) |
 | `link_sandbox(secrets, label)` | Sandbox only: a fake connection without sign-in, for tests |
 
-Token storage (`store.py`): `save_item` (adds only; the write guard refuses any change that would remove or alter a
+Token storage (`secret_store.py`): `save_item` (adds only; the write guard refuses any change that would remove or alter a
 stored token), the write-once read-only backup, `save_item_safely` (read-back check, emergency `RECOVERY-*` file,
 `TokenNotSavedError` carrying the token if even that fails), `restore_from_backup`, `list_items` (no tokens).
 Every change to `items.json` holds an exclusive lock (`.items.lock`). Backups and recovery files are matched by the
@@ -127,7 +127,7 @@ a unique name and are created exclusively (never replaced).
 ## Starting point
 
 The proof of concept (outside this repo) had the working code: credentials loading and filesystem checks (moved to
-`store.py`), token storage with backups and recovery (moved to `store.py`), the Hosted Link flow with session polling
+`secret_store.py`), token storage with backups and recovery (moved to `secret_store.py`), the Hosted Link flow with session polling
 (moved to `link.py`). Its notebook is now a thin client of `bkfeed` for both linking and fetching.
 
 ## Data pull (fetch): draft, under discussion

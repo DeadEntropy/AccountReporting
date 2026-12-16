@@ -10,14 +10,14 @@ pytest.importorskip("plaid")  # bkfeed's optional dependency: pip install .[feed
 
 from plaid.core.api_error import ApiError  # noqa: E402
 
-from bkfeed import link, store  # noqa: E402
+from bkfeed import link, secret_store  # noqa: E402
 
 WANTED = "ins_56"
 
 
 @pytest.fixture
 def secrets(tmp_path, monkeypatch):
-    monkeypatch.setattr(store, "_fs_type", lambda path: "ext4")
+    monkeypatch.setattr(secret_store, "_fs_type", lambda path: "ext4")
     folder = tmp_path / "secrets"
     folder.mkdir(mode=0o700)
     return folder
@@ -84,8 +84,8 @@ def test_start_link_saves_session_before_returning_url(secrets):
     client = fake_client()
     s = link.start_link(secrets, "production", "chase", WANTED, client=client)
     assert s.url.startswith("https://")
-    assert store.pending_link(secrets)["link_token"] == "link-sandbox-1"
-    assert (secrets / store.PENDING_FILE).stat().st_mode & 0o777 == 0o600
+    assert secret_store.pending_link(secrets)["link_token"] == "link-sandbox-1"
+    assert (secrets / secret_store.PENDING_FILE).stat().st_mode & 0o777 == 0o600
     created = client.link.created[0]
     assert created["products"] == ["transactions"]
     assert created["transactions"] == {"days_requested": 730}
@@ -100,10 +100,10 @@ def private_file(path, data):
 def test_start_link_refuses_label_already_stored(secrets, where):
     entry = {"env": "production", "label": "chase", "access_token": "access-production-x", "item_id": "i1"}
     if where == "items":
-        private_file(secrets / store.ITEMS_FILE, {"production": {"chase": entry}})
+        private_file(secrets / secret_store.ITEMS_FILE, {"production": {"chase": entry}})
     elif where == "backup":
-        (secrets / store.BACKUP_DIR).mkdir(mode=0o700)
-        private_file(secrets / store.BACKUP_DIR / "production-chase-i1.json", entry)
+        (secrets / secret_store.BACKUP_DIR).mkdir(mode=0o700)
+        private_file(secrets / secret_store.BACKUP_DIR / "production-chase-i1.json", entry)
     else:
         private_file(secrets / "RECOVERY-production-chase-20261215T000000Z-ab12.json", entry)
     client = fake_client()
@@ -113,28 +113,28 @@ def test_start_link_refuses_label_already_stored(secrets, where):
 
 
 def test_start_link_not_blocked_by_a_label_with_the_same_prefix(secrets):
-    (secrets / store.BACKUP_DIR).mkdir(mode=0o700)
-    private_file(secrets / store.BACKUP_DIR / "production-chase-2-i1.json",
+    (secrets / secret_store.BACKUP_DIR).mkdir(mode=0o700)
+    private_file(secrets / secret_store.BACKUP_DIR / "production-chase-2-i1.json",
                  {"env": "production", "label": "chase-2", "access_token": "a", "item_id": "i1"})
     private_file(secrets / "RECOVERY-production-chase-2-20261215T000000Z-ab12.json",
                  {"env": "production", "label": "chase-2", "access_token": "a", "item_id": "i1"})
-    assert store.stored_anywhere(secrets, "production", "chase") == []
+    assert secret_store.stored_anywhere(secrets, "production", "chase") == []
     link.start_link(secrets, "production", "chase", WANTED, client=fake_client())
 
 
 def test_start_link_refuses_to_replace_completed_sign_in(secrets):
-    store.save_pending_link(secrets, "production", "chase", "link-old")
+    secret_store.save_pending_link(secrets, "production", "chase", "link-old")
     client = fake_client([session("s1", public_token="public-x", institution=(WANTED, "Chase"))])
     with pytest.raises(link.LinkError, match="completed sign-in"):
         link.start_link(secrets, "production", "chase", WANTED, client=client)
-    assert store.pending_link(secrets)["link_token"] == "link-old"
+    assert secret_store.pending_link(secrets)["link_token"] == "link-old"
 
 
 def test_start_link_replaces_abandoned_session(secrets):
-    store.save_pending_link(secrets, "production", "chase", "link-old")
+    secret_store.save_pending_link(secrets, "production", "chase", "link-old")
     client = fake_client([session("s1", exited=True)])
     link.start_link(secrets, "production", "chase", WANTED, client=client)
-    assert store.pending_link(secrets)["link_token"] == "link-sandbox-1"
+    assert secret_store.pending_link(secrets)["link_token"] == "link-sandbox-1"
 
 
 @pytest.mark.parametrize("env, label", [("development", "chase"), ("production", "Chase"), ("production", "../x")])
@@ -211,35 +211,35 @@ def test_exchange_gives_up():
 
 
 def test_complete_link_saves_verifies_and_clears(secrets):
-    store.save_pending_link(secrets, "production", "chase", "link-1")
+    secret_store.save_pending_link(secrets, "production", "chase", "link-1")
     client = fake_client([session("s1", public_token="public-x", institution=(WANTED, "Chase"))])
     result = link.complete_link(secrets, "production", "chase", WANTED, client=client, log=quiet, sleep=no_sleep)
     assert result.verified and result.item_id == "item-new" and result.institution_name == "Chase"
-    assert result.saved_in == secrets / store.ITEMS_FILE
-    assert store.access_token(secrets, "production", "chase") == "access-sandbox-new"
+    assert result.saved_in == secrets / secret_store.ITEMS_FILE
+    assert secret_store.access_token(secrets, "production", "chase") == "access-sandbox-new"
     assert client.item.got == ["access-sandbox-new"]
-    assert store.pending_link(secrets) is None
-    backup = secrets / store.BACKUP_DIR / "production-chase-item-new.json"
+    assert secret_store.pending_link(secrets) is None
+    backup = secrets / secret_store.BACKUP_DIR / "production-chase-item-new.json"
     assert backup.stat().st_mode & 0o777 == 0o400
 
 
 def test_complete_link_wrong_bank_is_not_exchanged(secrets):
-    store.save_pending_link(secrets, "production", "chase", "link-1")
+    secret_store.save_pending_link(secrets, "production", "chase", "link-1")
     client = fake_client([session("s1", public_token="public-x", institution=("ins_1", "Chase (Dopplebank)"))])
     with pytest.raises(link.WrongInstitutionError, match="no slot used"):
         link.complete_link(secrets, "production", "chase", WANTED, client=client, log=quiet, sleep=no_sleep)
     assert client.item.exchanges == 0
-    assert store.pending_link(secrets) is None
-    assert not store.has_item(secrets, "production", "chase")
+    assert secret_store.pending_link(secrets) is None
+    assert not secret_store.has_item(secrets, "production", "chase")
 
 
 def test_complete_link_unknown_bank_needs_explicit_ok(secrets):
-    store.save_pending_link(secrets, "production", "chase", "link-1")
+    secret_store.save_pending_link(secrets, "production", "chase", "link-1")
     client = fake_client([session("s1", public_token="public-x", institution=(None, None))])
     with pytest.raises(link.LinkError, match="accept_unknown_institution"):
         link.complete_link(secrets, "production", "chase", WANTED, client=client, log=quiet, sleep=no_sleep)
     assert client.item.exchanges == 0
-    assert store.pending_link(secrets) is not None  # kept: can still be collected
+    assert secret_store.pending_link(secrets) is not None  # kept: can still be collected
     result = link.complete_link(secrets, "production", "chase", WANTED, client=client, log=quiet, sleep=no_sleep,
                                 accept_unknown_institution=True)
     assert result.verified
@@ -248,23 +248,23 @@ def test_complete_link_unknown_bank_needs_explicit_ok(secrets):
 def test_complete_link_needs_matching_pending_session(secrets):
     with pytest.raises(link.LinkError, match="start_link first"):
         link.complete_link(secrets, "production", "chase", WANTED, client=fake_client(), log=quiet)
-    store.save_pending_link(secrets, "production", "wells-fargo", "link-1")
+    secret_store.save_pending_link(secrets, "production", "wells-fargo", "link-1")
     with pytest.raises(link.LinkError, match="wells-fargo"):
         link.complete_link(secrets, "production", "chase", WANTED, client=fake_client(), log=quiet)
 
 
 def test_complete_link_falls_back_to_recovery_file(secrets, monkeypatch):
-    store.save_pending_link(secrets, "production", "chase", "link-1")
+    secret_store.save_pending_link(secrets, "production", "chase", "link-1")
 
     def broken_save(*args, **kwargs):
         raise OSError("disk full")
 
-    monkeypatch.setattr(store, "save_item", broken_save)
+    monkeypatch.setattr(secret_store, "save_item", broken_save)
     client = fake_client([session("s1", public_token="public-x", institution=(WANTED, "Chase"))])
     result = link.complete_link(secrets, "production", "chase", WANTED, client=client, log=quiet, sleep=no_sleep)
     assert result.saved_in.name.startswith("RECOVERY-production-chase-")
     assert json.loads(result.saved_in.read_text())["access_token"] == "access-sandbox-new"
-    assert store.pending_link(secrets) is not None  # kept until the token is in items.json
+    assert secret_store.pending_link(secrets) is not None  # kept until the token is in items.json
 
 
 # --- sandbox shortcut -----------------------------------------------------------------------------------------------
@@ -278,7 +278,7 @@ def test_link_sandbox_creates_once(secrets):
         products=["transactions"], status=None)))
     result = link.link_sandbox(secrets, "platypus-test", client=client)
     assert result.institution_name == "First Platypus Bank"
-    assert store.has_item(secrets, "sandbox", "platypus-test")
+    assert secret_store.has_item(secrets, "sandbox", "platypus-test")
     assert link.link_sandbox(secrets, "platypus-test", client=client) is None
     assert client.item.exchanges == 1
 
@@ -309,55 +309,55 @@ class FailingLink(FakeLink):
 
 
 def test_start_link_keeps_pending_session_on_transient_error(secrets):
-    store.save_pending_link(secrets, "production", "chase", "link-old")
+    secret_store.save_pending_link(secrets, "production", "chase", "link-old")
     for exc in (api_error(500), httpx.ConnectTimeout("t")):
         client = NS(link=FailingLink(exc), item=FakeItem())
         with pytest.raises(link.LinkError, match="Could not check"):
             link.start_link(secrets, "production", "chase", WANTED, client=client)
         assert client.link.created == []
-        assert store.pending_link(secrets)["link_token"] == "link-old"
+        assert secret_store.pending_link(secrets)["link_token"] == "link-old"
 
 
 def test_start_link_replaces_expired_session(secrets):
-    store.save_pending_link(secrets, "production", "chase", "link-old")
+    secret_store.save_pending_link(secrets, "production", "chase", "link-old")
     client = NS(link=FailingLink(api_error(400, "INVALID_INPUT", "INVALID_LINK_TOKEN")), item=FakeItem())
     link.start_link(secrets, "production", "chase", WANTED, client=client)
-    assert store.pending_link(secrets)["link_token"] == "link-sandbox-1"
+    assert secret_store.pending_link(secrets)["link_token"] == "link-sandbox-1"
 
 
 def test_start_link_checks_other_env_session_with_its_own_client(secrets, monkeypatch):
-    store.save_pending_link(secrets, "production", "chase", "link-old")
+    secret_store.save_pending_link(secrets, "production", "chase", "link-old")
     other = fake_client([session("s1", public_token="public-x", institution=(WANTED, "Chase"))])
-    monkeypatch.setattr(store, "make_client", lambda path, env: other if env == "production" else None)
+    monkeypatch.setattr(secret_store, "make_client", lambda path, env: other if env == "production" else None)
     with pytest.raises(link.LinkError, match="completed sign-in"):
         link.start_link(secrets, "sandbox", "rehearsal", "ins_127287", client=fake_client())
 
 
 def test_start_link_ignores_pending_session_already_saved(secrets):
-    store.save_item(secrets, "production", "chase", access_token="access-production-x", item_id="i1")
-    store.save_pending_link(secrets, "production", "chase", "link-old")
+    secret_store.save_item(secrets, "production", "chase", access_token="access-production-x", item_id="i1")
+    secret_store.save_pending_link(secrets, "production", "chase", "link-old")
     client = fake_client([session("s1", public_token="public-x", institution=(WANTED, "Chase"))])
     link.start_link(secrets, "production", "wells-fargo", "ins_127991", client=client)
-    assert store.pending_link(secrets)["label"] == "wells-fargo"
+    assert secret_store.pending_link(secrets)["label"] == "wells-fargo"
 
 
 def test_complete_link_resumes_after_save_without_exchanging(secrets):
-    store.save_item(secrets, "production", "chase", access_token="access-sandbox-new", item_id="item-new",
+    secret_store.save_item(secrets, "production", "chase", access_token="access-sandbox-new", item_id="item-new",
                     institution="Chase")
-    store.save_pending_link(secrets, "production", "chase", "link-1")
+    secret_store.save_pending_link(secrets, "production", "chase", "link-1")
     client = fake_client([session("s1", public_token="public-x", institution=(WANTED, "Chase"))])
     result = link.complete_link(secrets, "production", "chase", WANTED, client=client, log=quiet, sleep=no_sleep)
     assert result.verified and result.institution_name == "Chase"
     assert client.item.exchanges == 0
-    assert store.pending_link(secrets) is None
+    assert secret_store.pending_link(secrets) is None
 
 
 def test_complete_link_verifies_recovery_copy_from_disk(secrets, monkeypatch):
-    store.save_pending_link(secrets, "production", "chase", "link-1")
-    monkeypatch.setattr(store, "save_item", lambda *a, **k: (_ for _ in ()).throw(OSError("disk full")))
-    real_read = store.access_token_from
+    secret_store.save_pending_link(secrets, "production", "chase", "link-1")
+    monkeypatch.setattr(secret_store, "save_item", lambda *a, **k: (_ for _ in ()).throw(OSError("disk full")))
+    real_read = secret_store.access_token_from
     read = []
-    monkeypatch.setattr(store, "access_token_from",
+    monkeypatch.setattr(secret_store, "access_token_from",
                         lambda path, env, label: read.append(path) or real_read(path, env, label))
     client = fake_client([session("s1", public_token="public-x", institution=(WANTED, "Chase"))])
     result = link.complete_link(secrets, "production", "chase", WANTED, client=client, log=quiet, sleep=no_sleep)
@@ -366,8 +366,8 @@ def test_complete_link_verifies_recovery_copy_from_disk(secrets, monkeypatch):
 
 
 def test_complete_link_reports_unverified_when_disk_copy_unreadable(secrets, monkeypatch):
-    store.save_pending_link(secrets, "production", "chase", "link-1")
-    monkeypatch.setattr(store, "access_token_from", lambda *a: (_ for _ in ()).throw(OSError("gone")))
+    secret_store.save_pending_link(secrets, "production", "chase", "link-1")
+    monkeypatch.setattr(secret_store, "access_token_from", lambda *a: (_ for _ in ()).throw(OSError("gone")))
     client = fake_client([session("s1", public_token="public-x", institution=(WANTED, "Chase"))])
     logs = []
     result = link.complete_link(secrets, "production", "chase", WANTED, client=client, log=logs.append,

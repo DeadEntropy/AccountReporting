@@ -13,7 +13,7 @@ from pathlib import Path
 import plaid
 from plaid.core.api_error import ApiError
 
-from bkfeed import raw_files_handler, store
+from bkfeed import raw_files_handler, secret_store
 from bkfeed.config import Settings
 
 PAGE_SIZE = 500
@@ -92,8 +92,8 @@ def _fetch_unlocked(settings: Settings, label: str, *, client=None, now: dt.date
     cursor_before = raw_files_handler.latest_cursor(conn_dir)
     started = now or dt.datetime.now(dt.timezone.utc)
 
-    client = client or store.make_client(settings.secrets_path, env)
-    token = store.access_token(settings.secrets_path, env, label)
+    client = client or secret_store.make_client(settings.secrets_path, env)
+    token = secret_store.access_token(settings.secrets_path, env, label)
     try:
         pages, cursor_after = _sync_pages(client, token, cursor_before)
         accounts = _raw(client.accounts.get(access_token=token))
@@ -119,7 +119,7 @@ def _fetch_unlocked(settings: Settings, label: str, *, client=None, now: dt.date
         ],
         "request_ids": [p.get("request_id") for p in pages] + [accounts.get("request_id"), item.get("request_id")],
         "plaid_python": getattr(plaid, "__version__", None),
-        "api_version": store.API_VERSION,
+        "api_version": secret_store.API_VERSION,
     }
     folder = raw_files_handler.write_fetch_to_disk(
         conn_dir,
@@ -145,7 +145,7 @@ def fetch_many(settings: Settings, labels: list[str] | None = None) -> list[tupl
         client = None
         for label in labels:
             try:
-                client = client or store.make_client(settings.secrets_path, settings.environment)
+                client = client or secret_store.make_client(settings.secrets_path, settings.environment)
                 results.append((label, _fetch_unlocked(settings, label, client=client)))
             except Exception as exc:  # noqa: BLE001 -- reported per connection by the caller
                 results.append((label, exc))
