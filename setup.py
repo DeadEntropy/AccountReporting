@@ -10,6 +10,7 @@ setup(
         "pandas>=3.0",
         "numpy",
         "matplotlib",
+        "plotly>=6.1.2",  # imported by bkanalysis.managers (FigureManager) and bkanalysis.ui
         "mortgage",
         "yfinance>=1.6.0",
         "yahooquery>=2.4.1",
