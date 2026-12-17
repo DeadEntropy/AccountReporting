@@ -35,6 +35,11 @@ EXTRA_COLUMNS = ["AccountType", "TransactionId", "PostedDate", "MerchantName", "
 EMPTY_CATEGORY = "Empty Category"
 
 
+class IncompleteHistoryError(ValueError):
+    """A connection's fetch folders don't form an unbroken chain: some changes are missing, so the rebuilt
+    transactions could lack some rows or keep rows the bank has since removed."""
+
+
 def can_handle(path_in, config, *args):
     """True if path_in is a connection folder with at least one complete fetch, and the [Plaid] section exists."""
     if config is None:
@@ -55,18 +60,30 @@ def _read_accounts(fetch_dir: Path) -> list[dict]:
     return json.loads((fetch_dir / raw_files.ACCOUNTS_FILE).read_text(encoding="utf-8"))["accounts"]
 
 
+def _check_continues(fetch_dir: Path, cursor_before: str | None, previous_cursor: str | None) -> None:
+    """Each fetch must start where the previous one stopped (its cursor_before = the previous cursor_after), or from
+    scratch (no cursor_before: a full sync, which re-sends everything the bank serves). Anything else means a fetch
+    folder is missing, and the changes it held are lost from the rebuilt history: refuse rather than return wrong data.
+
+    The oldest folder must start from scratch too: one that continues from a cursor means older folders are missing."""
+    if cursor_before is None or cursor_before == previous_cursor:
+        return
+    where = "the previous fetch" if previous_cursor is not None else "an older fetch that isn't there"
+    raise IncompleteHistoryError(
+        f"{fetch_dir}: continues from {where}, not from the folder before it: a fetch folder of this connection "
+        f"is missing (restore it from the NAS snapshots)"
+    )
+
+
 def _current_transactions(fetches: list[Path]) -> tuple[dict[str, tuple[dict, str]], dict[str, str]]:
     """Applies every page of every fetch, oldest first. Returns the current transactions
     ({transaction_id: (transaction, name of the fetch folder that last wrote it)}) and {account_id: account_mask}."""
     transactions: dict[str, tuple[dict, str]] = {}
     account_masks: dict[str, str] = {}
     previous_cursor = None
-    for i, fetch_dir in enumerate(fetches):
+    for fetch_dir in fetches:
         manifest = raw_files.read_manifest(fetch_dir)
-        if i > 0 and manifest.get("cursor_before") != previous_cursor:
-            # A fetch that didn't continue from the previous one (e.g. a full re-sync): its pages are applied all the
-            # same; keying by ID means nothing is counted twice and older history the bank no longer serves is kept.
-            logger.warning("%s does not continue from the previous fetch's cursor", fetch_dir)
+        _check_continues(fetch_dir, manifest.get("cursor_before"), previous_cursor)
         previous_cursor = manifest.get("cursor_after")
 
         for account in _read_accounts(fetch_dir):

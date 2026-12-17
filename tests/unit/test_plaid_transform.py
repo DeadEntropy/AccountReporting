@@ -222,20 +222,37 @@ class TestHistory:
 
     def test_full_resync_keeps_older_history(self, conn_dir, config, caplog):
         """A fetch that starts over (no cursor) re-sends only what the bank still serves: older rows are kept,
-        re-sent ones are not counted twice, and the break in the cursor chain is reported."""
+        re-sent ones are not counted twice, and it is a valid restart, not a gap."""
         write_fetch(conn_dir, "20261201T050000Z", [([txn("old", 1.0), txn("t1", 2.0)], [], [])])
         write_fetch(conn_dir, "20261202T050000Z", [([txn("t1", 2.0), txn("t2", 3.0)], [], [])], cursor_before=None)
         with caplog.at_level(logging.WARNING):
             result = transform_plaid.load(str(conn_dir), config)
         assert sorted(result.TransactionId) == ["old", "t1", "t2"]
-        assert "does not continue" in caplog.text
+        assert caplog.text == ""
 
-    def test_continuous_chain_no_warning(self, conn_dir, config, caplog):
+    def test_missing_folder_in_the_middle(self, conn_dir, config):
+        """The 2nd fetch is gone: the 3rd continues from a cursor no remaining folder ends with."""
+        write_fetch(conn_dir, "20261201T050000Z", [([txn("t1", 1.0)], [], [])])
+        write_fetch(conn_dir, "20261203T050000Z", [([txn("t3", 3.0)], [], [])], cursor_before="after-20261202T050000Z")
+        with pytest.raises(transform_plaid.IncompleteHistoryError, match="20261203T050000Z"):
+            transform_plaid.load(str(conn_dir), config)
+
+    def test_missing_first_folder(self, conn_dir, config):
+        """The full sync that started the history is gone: the oldest remaining folder continues from a cursor."""
+        write_fetch(conn_dir, "20261202T050000Z", [([txn("t2", 2.0)], [], [])], cursor_before="after-20261201T050000Z")
+        with pytest.raises(transform_plaid.IncompleteHistoryError, match="older fetch"):
+            transform_plaid.load(str(conn_dir), config)
+
+    def test_missing_folder_is_a_value_error(self):
+        assert issubclass(transform_plaid.IncompleteHistoryError, ValueError)
+
+    def test_continuous_chain(self, conn_dir, config, caplog):
         write_fetch(conn_dir, "20261201T050000Z", [([txn("t1", 1.0)], [], [])])
         write_fetch(conn_dir, "20261202T050000Z", [([], [], [])], cursor_before="after-20261201T050000Z")
+        write_fetch(conn_dir, "20261203T050000Z", [([txn("t3", 3.0)], [], [])], cursor_before="after-20261202T050000Z")
         with caplog.at_level(logging.WARNING):
-            transform_plaid.load(str(conn_dir), config)
-        assert "does not continue" not in caplog.text
+            assert sorted(transform_plaid.load(str(conn_dir), config).TransactionId) == ["t1", "t3"]
+        assert caplog.text == ""
 
     def test_mask_from_newest_accounts(self, conn_dir, config):
         """Account masks come from accounts_get.json; an account only in a later fetch is still named."""

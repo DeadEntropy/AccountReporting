@@ -46,7 +46,12 @@ Same interface as the statement transforms: `can_handle(path, config)` and `load
 connection folder (`$PLAID_PATH/<env>/<label>`) and `config` the `[Plaid]` section of `config/config.ini`. Like them,
 it rebuilds the whole history on every load: it reads every fetch folder oldest first and applies each
 `/transactions/sync` page in order (added and modified replace by `transaction_id`, removed deletes), so a full
-re-sync counts nothing twice and keeps the history the bank no longer serves. A broken cursor chain is logged.
+re-sync counts nothing twice and keeps the history the bank no longer serves.
+
+**An unbroken history is required.** Each fetch must start where the previous one stopped (its `cursor_before` = the
+previous `cursor_after`), or from scratch (no `cursor_before`: a full sync, a valid restart); the oldest folder must
+start from scratch. Otherwise a fetch folder is missing and the changes it held are lost: `load` raises
+`IncompleteHistoryError` naming the folder instead of returning data that could lack rows or keep removed ones.
 
 - **Posted only:** pending transactions are dropped (when one posts, Plaid adds it under a new ID and removes the
   pending one).
