@@ -81,3 +81,20 @@ def test_once_a_week_looks_back_a_full_week():
                                            ((2026, 10, 31), 9), ((2026, 11, 1), 10)])  # EDT -> EST
 def test_follows_daylight_saving(day, utc_hour):
     assert Schedule.parse().next(ny(*day, 0, 0)).astimezone(UTC) == dt.datetime(*day, utc_hour, 0, tzinfo=UTC)
+
+
+def test_times_in_the_skipped_spring_hour_keep_real_time_order():
+    """2026-03-08, New York: 02:00 jumps to 03:00. 02:30 then means 07:30 UTC, after 03:00 (07:00 UTC)."""
+    s = Schedule.parse("02:30, 03:00")
+    utc = lambda *args: dt.datetime(2026, 3, 8, *args, tzinfo=UTC)  # noqa: E731
+    assert s.next(utc(6, 59)) == utc(7, 0)  # the 03:00 run is not skipped
+    assert s.next(utc(7, 0)) == utc(7, 30)
+    assert s.latest(utc(7, 15)) == utc(7, 0)
+    assert s.latest(utc(7, 45)) == utc(7, 30)
+
+
+def test_times_that_are_the_same_instant_count_once():
+    s = Schedule.parse("02:00, 03:00")  # the same instant on 2026-03-08 in New York
+    day = dt.datetime(2026, 3, 8, 6, 0, tzinfo=UTC)
+    assert s.next(day) == dt.datetime(2026, 3, 8, 7, 0, tzinfo=UTC)
+    assert s.next(s.next(day)) == dt.datetime(2026, 3, 9, 6, 0, tzinfo=UTC)  # next day's 02:00 EDT

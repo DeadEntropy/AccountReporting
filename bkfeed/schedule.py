@@ -84,9 +84,13 @@ class Schedule:
         return cls(_parse_times(times), _parse_days(days), _parse_timezone(timezone), _parse_retry(retry_after))
 
     def _moments_on(self, day: dt.date) -> list[dt.datetime]:
+        """The scheduled moments of one local day, in real-time order. Sorted and deduplicated as instants, not as
+        local times: on the day clocks spring forward a time in the skipped hour (02:30) falls after the next one
+        (03:00), and two times can be the same instant (02:00 and 03:00)."""
         if self.days is not None and day.weekday() not in self.days:
             return []
-        return [dt.datetime.combine(day, t, tzinfo=self.tz) for t in self.times]
+        instants = {dt.datetime.combine(day, t, tzinfo=self.tz).astimezone(dt.timezone.utc) for t in self.times}
+        return [m.astimezone(self.tz) for m in sorted(instants)]
 
     def latest(self, now: dt.datetime) -> dt.datetime:
         """The most recent scheduled moment at or before `now`."""
