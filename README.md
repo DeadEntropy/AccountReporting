@@ -23,7 +23,7 @@ Key sections:
 
 ## How the pipeline works
 
-1. **Load** — `transforms.master_transform.Loader` scans the data lake folder and dispatches each file to the institution-specific transform that recognises its columns; everything is normalised to a common schema (`Date, Account, Amount, Subcategory, Memo, Currency, AccountType, SourceFile`).
+1. **Load** — `transforms.master_transform.Loader` scans the data lake folder and dispatches each file to the institution-specific transform that recognises its columns; everything is normalised to a common schema (`Date, Account, Amount, Subcategory, Memo, Currency, AccountType, SourceFile`). When the config has a `[Plaid]` section, `DataManager` also loads the raw Plaid files (see below) and adds, per account, only the transactions dated after its last statement row: the statements stay the source of truth.
 2. **Process** — `process.process.Process` cleans the memos, maps them to categories (Type / SubType / MasterType plus their "Full" display names), applies manual overrides, and pairs up offsetting intra-account transfers (`process.iat_identification`).
 3. **Price** — `managers.MarketManager` resolves each asset to a market symbol, loads price histories (Yahoo Finance via `yfinance`, files, or hardcoded values) and converts everything into a reference currency.
 4. **Analyse** — `managers.TransformationManager` and `managers.FigureManager` compute values by asset, flows, category breakdowns, capital gains and saving rates, and build the Plotly figures used by the webapp.
@@ -53,7 +53,7 @@ Both `DataManager` and `MarketManager` support `to_disk()` / `load_pregenerated_
 
 | Module | Purpose |
 |---|---|
-| `transforms` | Per-institution CSV loaders and the master loader that dispatches files. |
+| `transforms` | Per-institution CSV loaders and the master loader that dispatches files; `transforms/plaid/` reads the raw Plaid files and merges them with the statements. |
 | `process` | Memo cleaning, category mapping, overrides, intra-account-transfer identification. |
 | `managers` | Modern API: `DataManager`, `MarketManager`, `TransformationManager` (+ cache variant), `FigureManager`. |
 | `market` | Market data loading (Yahoo Finance, files, hardcoded, Nutmeg) and FX conversion. |
@@ -62,6 +62,10 @@ Both `DataManager` and `MarketManager` support `to_disk()` / `load_pregenerated_
 | `portfolio` | Portfolio time series and benchmark comparison. |
 | `tax` | UK tax and Nutmeg-specific capital-gain helpers. |
 | `ui` | Legacy plotting API kept for the notebooks (`ui.py`, `ui_old.py`). New code should use `managers`. |
+
+## Live bank feed (`bkfeed`)
+
+`bkfeed/` is a separate top-level package that pulls transactions from Plaid (transactions product only, read-only) on a schedule and stores the raw responses as append-only files; it is the only part that holds Plaid credentials, and `bkanalysis` never imports it. Its commands (`fetch`, `status`, `reauth`, `refresh`, `serve`), configuration and container setup are described in [bkfeed/DESIGN.md](bkfeed/DESIGN.md). Install with `pip install .[feed]`.
 
 ## Tests
 
