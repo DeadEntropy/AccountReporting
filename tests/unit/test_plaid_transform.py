@@ -153,6 +153,17 @@ class TestLoad:
         assert list(result.TransactionId) == ["t1"]
         assert "bank-a:9999" in caplog.text
 
+    def test_configured_mask_shared_by_two_accounts(self, conn_dir, config):
+        twin = {"account_id": "acc-twin", "mask": "1234", "name": "Other card", "type": "credit"}
+        write_fetch(conn_dir, "20261201T050000Z", [([txn("t1", 5.0)], [], [])], accounts=ACCOUNTS + [twin])
+        with pytest.raises(ValueError, match="bank-a:1234"):
+            transform_plaid.load(str(conn_dir), config)
+
+    def test_unconfigured_mask_shared_is_fine(self, conn_dir, config):
+        twin = {"account_id": "acc-loan-2", "mask": "9999", "name": "Loan 2", "type": "loan"}
+        write_fetch(conn_dir, "20261201T050000Z", [([txn("t1", 5.0)], [], [])], accounts=ACCOUNTS + [twin])
+        assert list(transform_plaid.load(str(conn_dir), config).TransactionId) == ["t1"]
+
     def test_no_transactions(self, conn_dir, config):
         write_fetch(conn_dir, "20261201T050000Z", [([], [], [])])
         result = transform_plaid.load(str(conn_dir), config)

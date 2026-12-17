@@ -77,6 +77,17 @@ def _current_transactions(fetches: list[Path]) -> tuple[dict[str, tuple[dict, st
     return transactions, masks
 
 
+def _check_masks_unique(label: str, masks: dict[str, str], accounts: dict) -> None:
+    """A configured '<label>:<mask>' must name one account: two accounts with the same last digits would otherwise
+    be merged under one name without a warning."""
+    ids_by_key: dict[str, list[str]] = {}
+    for account_id, mask in masks.items():
+        ids_by_key.setdefault(f"{label}:{mask}", []).append(account_id)
+    ambiguous = sorted(key for key, ids in ids_by_key.items() if key in accounts and len(ids) > 1)
+    if ambiguous:
+        raise ValueError(f"[Plaid] accounts {ambiguous} match more than one account of connection {label}")
+
+
 def load(path_in, config, *args):
     """Posted transactions of the configured accounts of one connection (path_in = <PLAID_PATH>/<env>/<label>)."""
     conn_dir = Path(path_in)
@@ -84,6 +95,7 @@ def load(path_in, config, *args):
     fetches = raw_files.list_fetches(conn_dir)
     accounts = _account_map(config)
     transactions, masks = _current_transactions(fetches)
+    _check_masks_unique(label, masks, accounts)
 
     rows = []
     skipped: dict[str, int] = {}
