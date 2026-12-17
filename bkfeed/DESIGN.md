@@ -40,6 +40,32 @@ Why files:
   one statement file into rows, while Plaid data is an incremental log (added / modified / removed) over several
   accounts, with stable transaction IDs and richer fields. The statement `Loader` must never see Plaid files.
 
+## Plaid transform (`bkanalysis/transforms/plaid/transform_plaid.py`)
+
+Same interface as the statement transforms: `can_handle(path, config)` and `load(path, config)`, where `path` is one
+connection folder (`$PLAID_PATH/<env>/<label>`) and `config` the `[Plaid]` section of `config/config.ini`. Like them,
+it rebuilds the whole history on every load: it reads every fetch folder oldest first and applies each
+`/transactions/sync` page in order (added and modified replace by `transaction_id`, removed deletes), so a full
+re-sync counts nothing twice and keeps the history the bank no longer serves. A broken cursor chain is logged.
+
+- **Posted only:** pending transactions are dropped (when one posts, Plaid adds it under a new ID and removes the
+  pending one).
+- `Date` = purchase date (`authorized_date`) when the bank gives one (it matches the statements' transaction date),
+  else the posted date. `Amount` = −`amount` (Plaid: positive = money out). `Memo` = `name`. `Subcategory` = Plaid's
+  detailed category, a first guess only: the memo mapping still categorises.
+- Extra columns: `TransactionId`, `PostedDate`, `MerchantName`, `MCC`, `SourceFile` (`plaid/<label>/<fetch folder>`).
+- **Accounts are opted in by name** in the config; any other account of the connection is skipped with a warning
+  (e.g. a loan the pipeline already generates):
+
+  ```ini
+  [Plaid]
+  accounts = {'<label>:<mask>': ('<account name>', '<account type>'), ...}
+  ```
+
+  The names must be the ones the statements use, so each account's history continues across the switch.
+
+Not yet: merging with the statements (per-account cutoff dates), and the build in `refresh()`.
+
 ## Code structure
 
 The `bkfeed` command is a console-script entry point declared in the packaging (`bkfeed …` = `python -m bkfeed …`).
