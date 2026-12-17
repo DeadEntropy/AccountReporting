@@ -7,7 +7,9 @@ The pages are a log of changes (added / modified / removed), so they are read ol
 keyed by Plaid's transaction ID; what is left at the end is the connection's current set of transactions.
 
 Config section (`[Plaid]` in config.ini): which Plaid accounts to load and under which names. An account is named by
-its connection label and the last digits Plaid gives for it (`mask`); accounts not listed are skipped:
+its connection label and its account mask: the last 4 digits of the account number, which Plaid calls `mask`
+(transactions only carry an opaque `account_id`, mapped to its mask through accounts_get.json). Accounts not listed
+are skipped:
 
     [Plaid]
     accounts = {'bank-a:1234': ('Bank A Credit 1234', 'credit'), 'bank-a:5678': ('Bank A Checking 5678', 'liquid')}
@@ -41,7 +43,7 @@ def can_handle(path_in, config, *args):
 
 
 def _account_map(config) -> dict[str, tuple[str, str]]:
-    """'<label>:<mask>' -> (account name, account type), from the [Plaid] section."""
+    """'<label>:<account_mask>' -> (account name, account type), from the [Plaid] section."""
     return ast.literal_eval(config["accounts"])
 
 
@@ -55,9 +57,9 @@ def _read_accounts(fetch_dir: Path) -> list[dict]:
 
 def _current_transactions(fetches: list[Path]) -> tuple[dict[str, tuple[dict, str]], dict[str, str]]:
     """Applies every page of every fetch, oldest first. Returns the current transactions
-    ({transaction_id: (transaction, name of the fetch folder that last wrote it)}) and {account_id: mask}."""
+    ({transaction_id: (transaction, name of the fetch folder that last wrote it)}) and {account_id: account_mask}."""
     transactions: dict[str, tuple[dict, str]] = {}
-    masks: dict[str, str] = {}
+    account_masks: dict[str, str] = {}
     previous_cursor = None
     for i, fetch_dir in enumerate(fetches):
         manifest = raw_files.read_manifest(fetch_dir)
@@ -68,21 +70,21 @@ def _current_transactions(fetches: list[Path]) -> tuple[dict[str, tuple[dict, st
         previous_cursor = manifest.get("cursor_after")
 
         for account in _read_accounts(fetch_dir):
-            masks[account["account_id"]] = account.get("mask")
+            account_masks[account["account_id"]] = account.get("mask")
         for page in _read_pages(fetch_dir):
             for txn in page.get("added", []) + page.get("modified", []):
                 transactions[txn["transaction_id"]] = (txn, fetch_dir.name)
             for txn in page.get("removed", []):
                 transactions.pop(txn["transaction_id"], None)
-    return transactions, masks
+    return transactions, account_masks
 
 
-def _check_masks_unique(label: str, masks: dict[str, str], accounts: dict) -> None:
-    """A configured '<label>:<mask>' must name one account: two accounts with the same last digits would otherwise
-    be merged under one name without a warning."""
+def _check_account_masks_unique(label: str, account_masks: dict[str, str], accounts: dict) -> None:
+    """A configured '<label>:<account_mask>' must name one account: two accounts with the same last digits would
+    otherwise be merged under one name without a warning."""
     ids_by_key: dict[str, list[str]] = {}
-    for account_id, mask in masks.items():
-        ids_by_key.setdefault(f"{label}:{mask}", []).append(account_id)
+    for account_id, account_mask in account_masks.items():
+        ids_by_key.setdefault(f"{label}:{account_mask}", []).append(account_id)
     ambiguous = sorted(key for key, ids in ids_by_key.items() if key in accounts and len(ids) > 1)
     if ambiguous:
         raise ValueError(f"[Plaid] accounts {ambiguous} match more than one account of connection {label}")
@@ -94,15 +96,15 @@ def load(path_in, config, *args):
     label = conn_dir.name
     fetches = raw_files.list_fetches(conn_dir)
     accounts = _account_map(config)
-    transactions, masks = _current_transactions(fetches)
-    _check_masks_unique(label, masks, accounts)
+    transactions, account_masks = _current_transactions(fetches)
+    _check_account_masks_unique(label, account_masks, accounts)
 
     rows = []
     skipped: dict[str, int] = {}
     for txn, folder in transactions.values():
         if txn.get("pending"):
             continue  # posted only: pending amounts change or vanish
-        key = f"{label}:{masks.get(txn['account_id'])}"
+        key = f"{label}:{account_masks.get(txn['account_id'])}"
         if key not in accounts:
             skipped[key] = skipped.get(key, 0) + 1
             continue

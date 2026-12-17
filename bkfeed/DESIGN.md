@@ -59,7 +59,7 @@ re-sync counts nothing twice and keeps the history the bank no longer serves. A 
 
   ```ini
   [Plaid]
-  accounts = {'<label>:<mask>': ('<account name>', '<account type>'), ...}
+  accounts = {'<label>:<account_mask>': ('<account name>', '<account type>'), ...}
   ```
 
   The names must be the ones the statements use, so each account's history continues across the switch.
