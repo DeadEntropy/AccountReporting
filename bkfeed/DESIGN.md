@@ -69,7 +69,31 @@ start from scratch. Otherwise a fetch folder is missing and the changes it held 
 
   The names must be the ones the statements use, so each account's history continues across the switch.
 
-Not yet: merging with the statements (per-account cutoff dates), and the build in `refresh()`.
+## Merge with the statements (`bkanalysis/transforms/plaid/merge_plaid.py`)
+
+`DataManager` loads the statements as before (the `Loader` never sees Plaid files), then, when `config.ini` has a
+`[Plaid]` section, every connection folder under `[Plaid] folder` (`<PLAID_PATH>/<env>`), and merges them before
+processing:
+
+```ini
+[Plaid]
+folder   = /plaid/production
+accounts = {...}
+```
+
+- **The statements are the source of truth.** For each account, the cutoff is the date of its last statement row:
+  Plaid rows dated after it are added, all others dropped. No cutoff is configured: downloading a newer statement
+  moves it forward on the next build.
+- **Never a duplicate:** a statement row is never dated before the purchase, and a Plaid row's `Date` is the purchase
+  date, so a Plaid row dated after the last statement row can't be in the statements.
+- **A temporary gap is accepted:** a transaction bought on or before the cutoff but posted after the statement was
+  downloaded (late refund, hotel bill, same-day charge) is missing until the next statement download, which has it.
+  Matching rows across the boundary belongs to a later reconciliation report, not to the build.
+- An account with no statement rows takes every Plaid row, with a warning (a name in `[Plaid] accounts` that doesn't
+  match the statements' account name would otherwise duplicate its whole history silently).
+- A missing `[Plaid] folder`, or an `IncompleteHistoryError`, stops the build: no output rather than wrong output.
+
+Not yet: the build in `refresh()`, and the reconciliation report.
 
 ## Code structure
 

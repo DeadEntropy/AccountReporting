@@ -5,6 +5,7 @@ import pandas as pd
 from bkanalysis.config import config_helper
 from bkanalysis.process import process
 from bkanalysis.transforms import master_transform
+from bkanalysis.transforms.plaid import merge_plaid
 
 from .manager_helper import normalize_date_column
 
@@ -76,9 +77,14 @@ class DataManager:
         self.transactions["Date"] = normalize_date_column(self.transactions["Date"])
 
     def _load_raw_data_from_disk(self) -> pd.DataFrame:
-        """returns the transaction data from file"""
+        """returns the transaction data from file: the statements, plus the Plaid source when the config has a
+        [Plaid] section (only what came after each account's last statement row, see merge_plaid)"""
         mt = master_transform.Loader(self.config)
-        return mt.load_all(self.include_xls, self.include_json)
+        statements = mt.load_all(self.include_xls, self.include_json)
+        if "Plaid" not in self.config:
+            return statements
+        plaid = merge_plaid.load_all(self.config["Plaid"])
+        return merge_plaid.merge(statements, plaid)
 
     def _enrich_raw_data(self, df_raw) -> pd.DataFrame:
         """return the transaction data enriched with the mapping"""
