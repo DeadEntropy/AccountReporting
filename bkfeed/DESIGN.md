@@ -447,6 +447,8 @@ Mounts:
 - No seeding: the history starts with the first `bkfeed fetch`, not with the proof of concept's captures.
 - Linking is a library (`bkfeed.link`), called from a notebook, never a command: a slot can't be used by mistake.
 - No Plaid-side repair (`fetch --full` / `--repair`): a lost raw folder is restored from the backups, like a lost
-  statement; the transform refuses a history with a missing folder (`IncompleteHistoryError`) instead of guessing.
+  statement. The transform refuses a gap between the folders that remain (`IncompleteHistoryError`) instead of
+  guessing; it can't notice a lost **newest** folder (the others still form an unbroken chain), so the backups are the
+  only protection there.
 - **The statements are the source of truth.** Plaid only adds, per account, what is dated after its last statement
   row; no cutoff dates to configure. No overlap matching for now (see "Merge with the statements").
