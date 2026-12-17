@@ -5,8 +5,10 @@ from __future__ import annotations
 import configparser
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
+
+from bkfeed.schedule import DEFAULTS as SCHEDULE_DEFAULTS, Schedule
 
 ENVIRONMENTS = ("sandbox", "production")
 DEFAULT_CONFIG = Path("config") / "bkconfig.ini"  # relative to the working directory, like bkanalysis' config.ini
@@ -39,8 +41,7 @@ class Settings:
     plaid_path: Path
     secrets_path: Path
     data_path: Path
-    schedule_time: str
-    timezone: str
+    schedule: Schedule = field(default_factory=Schedule.parse)  # [schedule]; the defaults: 05:00 daily, New York
 
     def enabled_labels(self) -> list[str]:
         return [label for label, conn in self.connections.items() if conn.enabled]
@@ -83,12 +84,29 @@ def load(config_file: str | Path | None = None, environment: str | None = None) 
             enabled=enabled,
         )
 
+    schedule = _load_schedule(parser, path)
+
     return Settings(
         environment=env,
         connections=connections,
         plaid_path=Path(os.environ.get("PLAID_PATH", "/plaid")),
         secrets_path=Path(os.environ.get("SECRETS_PATH", "/secrets")),
         data_path=Path(os.environ.get("DATA_PATH", "/data")),
-        schedule_time=parser.get("schedule", "time", fallback="05:00"),
-        timezone=parser.get("schedule", "timezone", fallback="America/New_York"),
+        schedule=schedule,
     )
+
+
+def _load_schedule(parser: configparser.ConfigParser, path: Path) -> Schedule:
+    """The [schedule] section (every setting optional, see schedule.py). Unknown names are refused, so a typo or the
+    old `time =` (now `times =`) is reported instead of silently falling back to the default."""
+    if not parser.has_section("schedule"):
+        return Schedule.parse()
+    unknown = sorted(set(parser["schedule"]) - set(SCHEDULE_DEFAULTS))
+    if unknown:
+        raise ConfigError(f"[schedule] in {path}: unknown setting(s) {', '.join(unknown)}; "
+                          f"known: {', '.join(SCHEDULE_DEFAULTS)}")
+    try:
+        return Schedule.parse(**{name: parser.get("schedule", name, fallback=default)
+                                 for name, default in SCHEDULE_DEFAULTS.items()})
+    except ValueError as exc:
+        raise ConfigError(f"[schedule] in {path}: {exc}") from exc

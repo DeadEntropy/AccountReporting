@@ -39,7 +39,7 @@ ENV PLAID_PATH=/plaid \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1
 
-# `docker compose run --rm <service> fetch ...` / `docker compose exec <service> bkfeed fetch ...`.
-# CMD becomes ["serve"] (the long-running scheduler) once it is implemented.
+# Main process: the scheduler (refresh at the times in [schedule]). One-off commands in the running container:
+# `docker compose exec <service> bkfeed status | fetch [label...] | refresh | reauth <label>`.
 ENTRYPOINT ["bkfeed"]
-CMD ["--help"]
+CMD ["serve"]

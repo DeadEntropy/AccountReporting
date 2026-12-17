@@ -17,7 +17,7 @@ setup(
     ],  # external packages as dependencies
     # bkfeed (Plaid fetch) only: pip install .[feed]. The dashboard image doesn't need it.
     extras_require={
-        "feed": ["plaid-python>=48.2,<49", "python-dotenv>=1.0"],
+        "feed": ["plaid-python>=48.2,<49", "python-dotenv>=1.0", "tzdata"],  # tzdata: the slim image has no time zones
     },
     entry_points={"console_scripts": ["bkfeed=bkfeed.cli:main"]},
 )

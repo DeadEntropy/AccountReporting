@@ -73,7 +73,6 @@ def settings(tmp_path, monkeypatch):
         connections={"bank-a": Connection("bank-a", "ins_1", True), "bank-b": Connection("bank-b", None, True),
                      "off": Connection("off", None, False)},
         plaid_path=tmp_path / "plaid", secrets_path=tmp_path / "secrets", data_path=tmp_path / "data",
-        schedule_time="05:00", timezone="America/New_York",
     )
 
 
