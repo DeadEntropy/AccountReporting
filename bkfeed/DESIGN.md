@@ -50,8 +50,21 @@ re-sync counts nothing twice and keeps the history the bank no longer serves.
 
 **An unbroken history is required.** Each fetch must start where the previous one stopped (its `cursor_before` = the
 previous `cursor_after`), or from scratch (no `cursor_before`: a full sync, a valid restart); the oldest folder must
-start from scratch. Otherwise a fetch folder is missing and the changes it held are lost: `load` raises
+start from scratch. Otherwise a fetch folder is missing and the changes it held are lost (a gap): `load` raises
 `IncompleteHistoryError` naming the folder instead of returning data that could lack rows or keep removed ones.
+
+**A full sync is the truth for its window.** For each account, from the oldest date the full sync sends onwards, a
+row from an earlier fetch that it doesn't send again is dropped (e.g. a removal held by a lost folder); the rows it
+sends replace the earlier ones; older rows, which the bank no longer serves, are kept. So a full sync after a gap
+repairs it (logged as a warning), and only a gap with no full sync after it raises. An account the full sync sends
+nothing for keeps its rows.
+
+Repairing a missing fetch folder, in order of preference:
+
+1. **Restore it from the NAS snapshots or backups** into the same place: exact, nothing lost.
+2. Otherwise **`bkfeed fetch --full <label>`**: a full re-sync from Plaid (read-only, no Trial slot) brings back
+   everything the bank still serves (Chase: 2 years; Capital One: ~90 days). What the lost folder changed in older
+   dates can't be recovered: the statements stay the source there.
 
 - **Posted only:** pending transactions are dropped (when one posts, Plaid adds it under a new ID and removes the
   pending one).
@@ -109,6 +122,7 @@ bkfeed/
 |---|---|---|
 | `reauth <label>` | Update mode on an existing connection: prints a Hosted Link URL, waits for the sign-in, shows the connection's state | Same connection, same token, no new slot, nothing written (see "Re-authentication") |
 | `fetch [label…]` | `/transactions/sync` + `/accounts/get` + `/item/get` → raw files | One-off pull |
+| `fetch --full <label…>` | The same, from no cursor: everything the bank still serves, again | Full re-sync: repairs a history with a missing fetch folder (see "Plaid transform"). Needs explicit labels |
 | `refresh` | Bring the data up to date now: `fetch` all enabled connections (then the `bkanalysis` build, once the Plaid source exists) | What the scheduler runs |
 | `serve` | Long-running scheduler: `refresh` at the times in `[schedule]` | The container's main command |
 | `status [--json]` | Per connection: state, last successful fetch, last error, consent expiry, when Plaid last got data from the bank | Makes failures visible instead of silently stale data. Offline (see "Status"); exit 1 if any connection needs attention |

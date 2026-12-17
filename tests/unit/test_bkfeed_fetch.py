@@ -11,7 +11,7 @@ pytest.importorskip("plaid")  # bkfeed's optional dependency: pip install .[feed
 from plaid import PlaidError  # noqa: E402
 from plaid.core.api_error import ApiError  # noqa: E402
 
-from bkfeed import cli, fetch, fetch_log, plaid_utils, raw_files_handler, secret_store  # noqa: E402
+from bkfeed import cli, config, fetch, fetch_log, plaid_utils, raw_files_handler, secret_store  # noqa: E402
 from bkfeed.config import Connection, Settings  # noqa: E402
 
 FAKE_TOKEN = "access-sandbox-00000000-test"
@@ -105,6 +105,27 @@ def test_next_fetch_continues_from_stored_cursor(settings):
     assert client.calls == ["c1"]
     assert not result.first_sync and (result.added, result.modified, result.removed) == (0, 1, 1)
     assert raw_files_handler.latest_cursor(result.folder.parent) == "c2"
+
+
+def test_full_resync_starts_from_no_cursor(settings):
+    """--full ignores the stored cursor: Plaid sends the whole history again, into a new folder starting from None."""
+    fetch.fetch(settings, "bank-a", client=FakeClient({None: [page(added=[txn("t1")], next_cursor="c1")]}), now=T0)
+    client = FakeClient({None: [page(added=[txn("t1"), txn("t2")], next_cursor="c9")]})
+    result = fetch.fetch(settings, "bank-a", client=client, now=T0 + dt.timedelta(days=1), full=True)
+    assert client.calls == [None]
+    assert result.first_sync and result.added == 2
+    manifest = raw_files_handler.read_manifest(result.folder)
+    assert manifest["cursor_before"] is None and manifest["cursor_after"] == "c9"
+    assert raw_files_handler.latest_cursor(result.folder.parent) == "c9"  # the next fetch continues from it
+    assert len(raw_files_handler.list_fetches(result.folder.parent)) == 2  # the earlier folder is kept
+
+
+def test_fetch_many_full_resync(settings, monkeypatch):
+    fetch.fetch(settings, "bank-a", client=FakeClient({None: [page(added=[txn("t1")], next_cursor="c1")]}), now=T0)
+    client = FakeClient({None: [page(added=[txn("t1")], next_cursor="c2")]})
+    monkeypatch.setattr(secret_store, "make_client", lambda path, env: client)
+    [(label, result)] = fetch.fetch_many(settings, ["bank-a"], full=True)
+    assert label == "bank-a" and client.calls == [None] and result.first_sync
 
 
 def test_mutation_during_pagination_restarts_from_start_cursor(settings):
@@ -212,6 +233,23 @@ def test_cli_fetch_failure_exit_code(config_file, monkeypatch, capsys):
     monkeypatch.setattr(secret_store, "access_token", lambda path, env, label: FAKE_TOKEN)
     assert cli.main(["--config", str(config_file), "fetch", "bank-a"]) == 1
     assert "FAILED bank-a: HTTP 400 TRANSACTIONS_ERROR/ITEM_LOGIN_REQUIRED" in capsys.readouterr().err
+
+
+def test_cli_fetch_full(config_file, monkeypatch, capsys):
+    settings = config.load(config_file)
+    monkeypatch.setattr(secret_store, "access_token", lambda path, env, label: FAKE_TOKEN)
+    first = FakeClient({None: [page(added=[txn("t1")], next_cursor="c1")]})
+    fetch.fetch(settings, "bank-a", client=first, now=T0)  # an earlier fetch: its cursor is stored
+    client = FakeClient({None: [page(added=[txn("t1")], next_cursor="c2")]})
+    monkeypatch.setattr(secret_store, "make_client", lambda path, env: client)
+    assert cli.main(["--config", str(config_file), "fetch", "--full", "bank-a"]) == 0
+    assert client.calls == [None]
+    assert "ok bank-a (full sync)" in capsys.readouterr().out
+
+
+def test_cli_fetch_full_needs_labels(config_file, capsys):
+    assert cli.main(["--config", str(config_file), "fetch", "--full"]) == 2
+    assert "fetch --full needs the connections" in capsys.readouterr().err
 
 
 def test_cli_config_error(tmp_path, capsys):

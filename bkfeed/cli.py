@@ -36,12 +36,16 @@ def _cmd_fetch(settings: config.Settings, args: argparse.Namespace, command_pref
     from bkfeed import fetch
 
     labels = args.labels
+    if args.full and not labels:
+        # Deliberate, per connection: a full re-sync downloads the whole history again.
+        print("fetch --full needs the connections to re-sync, e.g. fetch --full <label>.", file=sys.stderr)
+        return 2
 
     if not labels and not settings.enabled_labels():
         print("No enabled connection in bkconfig.ini.", file=sys.stderr)
         return 2
     print(f"bkfeed fetch ({settings.environment}) -> {settings.plaid_path}")
-    return _print_fetches(fetch.fetch_many(settings, labels))
+    return _print_fetches(fetch.fetch_many(settings, labels, full=args.full))
 
 
 def _cmd_refresh(settings: config.Settings, args: argparse.Namespace, command_prefix: str) -> int:
@@ -160,6 +164,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_fetch = sub.add_parser("fetch", help="pull new transactions and store the raw responses")
     p_fetch.add_argument("labels", nargs="*", help="connections to fetch (default: every enabled connection)")
+    p_fetch.add_argument(
+        "--full", action="store_true",
+        help="full re-sync: fetch everything the bank still serves, not only what changed (repairs a history with a "
+             "missing fetch folder)")
 
     sub.add_parser("refresh", help="bring the data up to date now: fetch every enabled connection")
     sub.add_parser(

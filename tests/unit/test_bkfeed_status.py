@@ -138,7 +138,7 @@ def _api_error(code):
 
 
 def test_fetch_many_logs_successes_and_failures(settings, monkeypatch):
-    def fake_fetch(settings_, label, client=None, now=None):
+    def fake_fetch(settings_, label, client=None, now=None, full=False):
         if label == "bank-b":
             raise _api_error("ITEM_LOGIN_REQUIRED")
         return fetch.FetchResult(label, settings_.plaid_path / "20261216T050000Z", 1, 0, 0, 1, None, False)

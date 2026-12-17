@@ -95,14 +95,21 @@ def _sync_pages(client, token: str, cursor: str | None) -> tuple[list[dict], str
     raise FetchError(f"Transactions kept changing during pagination ({MAX_PAGINATION_RESTARTS} attempts); try later.")
 
 
-def fetch(settings: Settings, label: str, *, client=None, now: dt.datetime | None = None) -> FetchResult:
-    """Pull everything new for one connection since its last run and write one raw folder (under the run lock)."""
+def fetch(settings: Settings, label: str, *, client=None, now: dt.datetime | None = None,
+          full: bool = False) -> FetchResult:
+    """Pull everything new for one connection since its last run and write one raw folder (under the run lock).
+
+    `full`: start from no cursor instead, so Plaid sends again every transaction the bank still serves (a full
+    re-sync). It repairs a history with a missing fetch folder, see the Plaid transform in bkanalysis. Read-only
+    like any fetch: no new connection, no Trial slot."""
     with raw_files_handler.fetch_lock(settings.plaid_path):
         client = client or secret_store.make_client(settings.secrets_path, settings.environment)
-        return _run_and_log_attempt(settings, label, lambda: _fetch_unlocked(settings, label, client, now=now), now)
+        return _run_and_log_attempt(
+            settings, label, lambda: _fetch_unlocked(settings, label, client, now=now, full=full), now)
 
 
-def _fetch_unlocked(settings: Settings, label: str, client, *, now: dt.datetime | None = None) -> FetchResult:
+def _fetch_unlocked(settings: Settings, label: str, client, *, now: dt.datetime | None = None,
+                    full: bool = False) -> FetchResult:
     """fetch() without taking the lock or logging: the caller does both."""
     conn = settings.connections.get(label)
     if conn is None:
@@ -111,9 +118,10 @@ def _fetch_unlocked(settings: Settings, label: str, client, *, now: dt.datetime 
         raise FetchError(f"Connection {label!r} is disabled in bkconfig.ini (enabled = false).")
 
     env = settings.environment
-    # Where the last fetch stopped: the newest stored folder's cursor (None = first fetch, full history).
+    # Where the last fetch stopped: the newest stored folder's cursor (None = first fetch, full history). A full
+    # re-sync starts from None on purpose.
     conn_dir = raw_files_handler.connection_dir(settings.plaid_path, env, label)
-    cursor_before = raw_files_handler.latest_cursor(conn_dir)
+    cursor_before = None if full else raw_files_handler.latest_cursor(conn_dir)
     started = now or dt.datetime.now(dt.timezone.utc)
 
     token = secret_store.access_token(settings.secrets_path, env, label)
@@ -161,17 +169,19 @@ def _fetch_unlocked(settings: Settings, label: str, client, *, now: dt.datetime 
     )
 
 
-def fetch_many(settings: Settings, labels: list[str] | None = None) -> list[tuple[str, FetchResult | Exception]]:
+def fetch_many(settings: Settings, labels: list[str] | None = None,
+               full: bool = False) -> list[tuple[str, FetchResult | Exception]]:
     """Fetch several connections (default: every enabled one; a label given twice is fetched once) under the run
-    lock. One connection's failure doesn't stop the others; a failure to build the Plaid client stops the run."""
+    lock. One connection's failure doesn't stop the others; a failure to build the Plaid client stops the run.
+    `full`: a full re-sync of each (see fetch)."""
     labels = list(dict.fromkeys(labels or settings.enabled_labels()))
     results: list[tuple[str, FetchResult | Exception]] = []
     with raw_files_handler.fetch_lock(settings.plaid_path):
         client = secret_store.make_client(settings.secrets_path, settings.environment)
         for label in labels:
             try:
-                results.append((label, _run_and_log_attempt(settings, label,
-                                                            lambda label=label: _fetch_unlocked(settings, label, client))))
+                attempt = lambda label=label: _fetch_unlocked(settings, label, client, full=full)  # noqa: E731
+                results.append((label, _run_and_log_attempt(settings, label, attempt)))
             except Exception as exc:  # noqa: BLE001 -- reported per connection by the caller (and in the fetch log)
                 results.append((label, exc))
     return results

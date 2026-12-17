@@ -60,39 +60,76 @@ def _read_accounts(fetch_dir: Path) -> list[dict]:
     return json.loads((fetch_dir / raw_files.ACCOUNTS_FILE).read_text(encoding="utf-8"))["accounts"]
 
 
-def _check_continues(fetch_dir: Path, cursor_before: str | None, previous_cursor: str | None) -> None:
-    """Each fetch must start where the previous one stopped (its cursor_before = the previous cursor_after), or from
-    scratch (no cursor_before: a full sync, which re-sends everything the bank serves). Anything else means a fetch
-    folder is missing, and the changes it held are lost from the rebuilt history: refuse rather than return wrong data.
+def _apply_changes(transactions: dict[str, tuple[dict, str]], pages: list[dict], folder: str) -> None:
+    """An incremental fetch: added and modified replace by transaction_id, removed deletes."""
+    for page in pages:
+        for txn in page.get("added", []) + page.get("modified", []):
+            transactions[txn["transaction_id"]] = (txn, folder)
+        for txn in page.get("removed", []):
+            transactions.pop(txn["transaction_id"], None)
 
-    The oldest folder must start from scratch too: one that continues from a cursor means older folders are missing."""
-    if cursor_before is None or cursor_before == previous_cursor:
-        return
-    where = "the previous fetch" if previous_cursor is not None else "an older fetch that isn't there"
-    raise IncompleteHistoryError(
-        f"{fetch_dir}: continues from {where}, not from the folder before it: a fetch folder of this connection "
-        f"is missing (restore it from the NAS snapshots)"
-    )
+
+def _apply_full_sync(transactions: dict[str, tuple[dict, str]], pages: list[dict], folder: str) -> None:
+    """A full sync (no cursor_before) sends every transaction the bank still serves, so for each account it is the
+    truth from the oldest date it sends onwards: a transaction from an earlier fetch in that window that it doesn't
+    send is gone (e.g. a removal held by a lost fetch folder) and is dropped. Older transactions, which the bank no
+    longer serves, are kept. An account the full sync sends nothing for keeps its rows (no window to judge by)."""
+    resent: dict[str, tuple[dict, str]] = {}
+    _apply_changes(resent, pages, folder)  # a full sync only has `added`, over one or more pages
+    sent = {tid: txn for tid, (txn, _) in resent.items()}
+
+    window_start: dict[str, str] = {}  # account_id -> oldest posted date sent (ISO dates compare as strings)
+    for txn in sent.values():
+        account_id = txn["account_id"]
+        if account_id not in window_start or txn["date"] < window_start[account_id]:
+            window_start[account_id] = txn["date"]
+
+    for tid, (txn, _) in list(transactions.items()):
+        start = window_start.get(txn["account_id"])
+        if start is not None and txn["date"] >= start and tid not in sent:
+            del transactions[tid]
+    for tid, txn in sent.items():
+        transactions[tid] = (txn, folder)
 
 
 def _current_transactions(fetches: list[Path]) -> tuple[dict[str, tuple[dict, str]], dict[str, str]]:
-    """Applies every page of every fetch, oldest first. Returns the current transactions
-    ({transaction_id: (transaction, name of the fetch folder that last wrote it)}) and {account_id: account_mask}."""
+    """Applies every fetch, oldest first. Returns the current transactions
+    ({transaction_id: (transaction, name of the fetch folder that last wrote it)}) and {account_id: account_mask}.
+
+    Each fetch must start where the previous one stopped (its cursor_before = the previous cursor_after), or from
+    scratch (no cursor_before: a full sync). Anything else, including an oldest folder that doesn't start from
+    scratch, means a fetch folder is missing and the changes it held are lost: a gap. A later full sync repairs it
+    (see _apply_full_sync); a gap still open at the end raises IncompleteHistoryError rather than return wrong data."""
     transactions: dict[str, tuple[dict, str]] = {}
     account_masks: dict[str, str] = {}
     previous_cursor = None
+    gap: Path | None = None  # the first fetch after a missing folder, while no full sync has repaired it
     for fetch_dir in fetches:
         manifest = raw_files.read_manifest(fetch_dir)
-        _check_continues(fetch_dir, manifest.get("cursor_before"), previous_cursor)
-        previous_cursor = manifest.get("cursor_after")
-
+        cursor_before = manifest.get("cursor_before")
         for account in _read_accounts(fetch_dir):
             account_masks[account["account_id"]] = account.get("mask")
-        for page in _read_pages(fetch_dir):
-            for txn in page.get("added", []) + page.get("modified", []):
-                transactions[txn["transaction_id"]] = (txn, fetch_dir.name)
-            for txn in page.get("removed", []):
-                transactions.pop(txn["transaction_id"], None)
+
+        if cursor_before is None:
+            if gap is not None:
+                logger.warning(
+                    "%s: full re-sync repairs the history missing before %s; what the missing folder changed in dates "
+                    "older than the bank still serves can't be recovered", fetch_dir, gap.name)
+                gap = None
+            _apply_full_sync(transactions, _read_pages(fetch_dir), fetch_dir.name)
+        else:
+            if cursor_before != previous_cursor and gap is None:
+                gap = fetch_dir
+            _apply_changes(transactions, _read_pages(fetch_dir), fetch_dir.name)
+        previous_cursor = manifest.get("cursor_after")
+
+    if gap is not None:
+        label = gap.parent.name
+        raise IncompleteHistoryError(
+            f"{gap}: doesn't continue from the fetch before it: a fetch folder of connection {label} is missing. "
+            f"Restore it from the NAS snapshots, or repair the history with a full re-sync "
+            f"(bkfeed fetch --full {label})"
+        )
     return transactions, account_masks
 
 

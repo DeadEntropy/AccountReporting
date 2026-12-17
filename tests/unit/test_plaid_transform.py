@@ -223,7 +223,7 @@ class TestHistory:
     def test_full_resync_keeps_older_history(self, conn_dir, config, caplog):
         """A fetch that starts over (no cursor) re-sends only what the bank still serves: older rows are kept,
         re-sent ones are not counted twice, and it is a valid restart, not a gap."""
-        write_fetch(conn_dir, "20261201T050000Z", [([txn("old", 1.0), txn("t1", 2.0)], [], [])])
+        write_fetch(conn_dir, "20261201T050000Z", [([txn("old", 1.0, date="2026-08-01"), txn("t1", 2.0)], [], [])])
         write_fetch(conn_dir, "20261202T050000Z", [([txn("t1", 2.0), txn("t2", 3.0)], [], [])], cursor_before=None)
         with caplog.at_level(logging.WARNING):
             result = transform_plaid.load(str(conn_dir), config)
@@ -240,7 +240,12 @@ class TestHistory:
     def test_missing_first_folder(self, conn_dir, config):
         """The full sync that started the history is gone: the oldest remaining folder continues from a cursor."""
         write_fetch(conn_dir, "20261202T050000Z", [([txn("t2", 2.0)], [], [])], cursor_before="after-20261201T050000Z")
-        with pytest.raises(transform_plaid.IncompleteHistoryError, match="older fetch"):
+        with pytest.raises(transform_plaid.IncompleteHistoryError, match="connection bank-a is missing"):
+            transform_plaid.load(str(conn_dir), config)
+
+    def test_error_says_how_to_repair(self, conn_dir, config):
+        write_fetch(conn_dir, "20261202T050000Z", [([], [], [])], cursor_before="after-20261201T050000Z")
+        with pytest.raises(transform_plaid.IncompleteHistoryError, match="bkfeed fetch --full bank-a"):
             transform_plaid.load(str(conn_dir), config)
 
     def test_missing_folder_is_a_value_error(self):
@@ -254,6 +259,82 @@ class TestHistory:
             assert sorted(transform_plaid.load(str(conn_dir), config).TransactionId) == ["t1", "t3"]
         assert caplog.text == ""
 
+    def test_gap_then_incremental_still_fails(self, conn_dir, config):
+        """Fetches after a gap don't repair it: only a full sync does."""
+        write_fetch(conn_dir, "20261201T050000Z", [([txn("t1", 1.0)], [], [])])
+        write_fetch(conn_dir, "20261203T050000Z", [([], [], [])], cursor_before="after-20261202T050000Z")
+        write_fetch(conn_dir, "20261204T050000Z", [([], [], [])], cursor_before="after-20261203T050000Z")
+        with pytest.raises(transform_plaid.IncompleteHistoryError, match="20261203T050000Z"):
+            transform_plaid.load(str(conn_dir), config)
+
+
+class TestFullResync:
+    """A full sync (no cursor_before) after the first fetch: `bkfeed fetch --full`, e.g. to repair a missing folder."""
+
+    def test_repairs_a_missing_folder(self, conn_dir, config, caplog):
+        """The lost 2nd fetch had added t2, changed t1 and removed t0: the full sync brings back what the bank
+        serves (t1 as it is now, t2) and t0, in its window but not re-sent, is dropped."""
+        write_fetch(conn_dir, "20261201T050000Z", [([txn("t0", 5.0, date="2026-11-10"),
+                                                     txn("t1", 1.0, date="2026-11-06")], [], [])])
+        write_fetch(conn_dir, "20261203T050000Z", [([txn("t3", 3.0, date="2026-11-20")], [], [])],
+                    cursor_before="after-20261202T050000Z")
+        resent = [txn("t1", 1.5, date="2026-11-06"), txn("t2", 2.0, date="2026-11-15"),
+                  txn("t3", 3.0, date="2026-11-20")]
+        write_fetch(conn_dir, "20261204T050000Z", [(resent, [], [])], cursor_before=None)
+        with caplog.at_level(logging.WARNING):
+            result = by_id(transform_plaid.load(str(conn_dir), config))
+        assert sorted(result.index) == ["t1", "t2", "t3"]
+        assert result.loc["t1", "Amount"] == pytest.approx(-1.5)
+        assert result.loc["t1", "SourceFile"] == "plaid/bank-a/20261204T050000Z"
+        assert "repairs the history missing before 20261203T050000Z" in caplog.text
+
+    def test_keeps_rows_older_than_its_window(self, conn_dir, config):
+        """The bank serves only recent history (e.g. 90 days): older rows from earlier fetches stay."""
+        write_fetch(conn_dir, "20261201T050000Z", [([txn("aug", 1.0, date="2026-08-01"),
+                                                     txn("nov", 2.0, date="2026-11-01")], [], [])])
+        write_fetch(conn_dir, "20261202T050000Z", [([txn("oct", 3.0, date="2026-10-01")], [], [])],
+                    cursor_before=None)
+        assert sorted(transform_plaid.load(str(conn_dir), config).TransactionId) == ["aug", "oct"]
+
+    def test_window_is_per_account(self, conn_dir, config):
+        """Each account's window starts at its own oldest re-sent date."""
+        first = [txn("card-old", 1.0, date="2026-09-01"),
+                 txn("chk-a", 2.0, date="2026-10-01", account_id="acc-chk"),
+                 txn("chk-b", 2.0, date="2026-11-01", account_id="acc-chk")]
+        resent = [txn("card-new", 1.0, date="2026-11-10"), txn("chk-c", 4.0, date="2026-08-01", account_id="acc-chk")]
+        write_fetch(conn_dir, "20261201T050000Z", [(first, [], [])])
+        write_fetch(conn_dir, "20261202T050000Z", [(resent, [], [])], cursor_before=None)
+        # card: window from 11-10, card-old (09-01) kept; checking: window from 08-01, chk-a and chk-b not re-sent
+        assert sorted(transform_plaid.load(str(conn_dir), config).TransactionId) == ["card-new", "card-old", "chk-c"]
+
+    def test_account_without_resent_rows_is_untouched(self, conn_dir, config):
+        write_fetch(conn_dir, "20261201T050000Z", [([txn("chk", 2.0, date="2026-11-01", account_id="acc-chk")], [],
+                                                    [])])
+        write_fetch(conn_dir, "20261202T050000Z", [([txn("card", 1.0, date="2026-11-10")], [], [])], cursor_before=None)
+        assert sorted(transform_plaid.load(str(conn_dir), config).TransactionId) == ["card", "chk"]
+
+    def test_drops_stale_pending(self, conn_dir, config):
+        """A pending transaction that vanished while a folder was missing is not re-sent: dropped."""
+        write_fetch(conn_dir, "20261201T050000Z", [([txn("t1", 1.0, date="2026-11-01"),
+                                                     txn("p1", 9.0, date="2026-11-20", pending=True)], [], [])])
+        write_fetch(conn_dir, "20261203T050000Z", [([txn("t1", 1.0, date="2026-11-01")], [], [])], cursor_before=None)
+        assert list(transform_plaid.load(str(conn_dir), config).TransactionId) == ["t1"]
+
+    def test_full_sync_over_several_pages(self, conn_dir, config):
+        write_fetch(conn_dir, "20261201T050000Z", [([txn("t0", 1.0, date="2026-11-01")], [], [])])
+        write_fetch(conn_dir, "20261202T050000Z", [([txn("t1", 1.0, date="2026-11-01")], [], []),
+                                                   ([txn("t2", 2.0, date="2026-11-02")], [], [])], cursor_before=None)
+        assert sorted(transform_plaid.load(str(conn_dir), config).TransactionId) == ["t1", "t2"]
+
+    def test_continues_normally_after(self, conn_dir, config):
+        write_fetch(conn_dir, "20261201T050000Z", [([txn("t1", 1.0)], [], [])])
+        write_fetch(conn_dir, "20261202T050000Z", [([txn("t1", 1.0)], [], [])], cursor_before=None)
+        write_fetch(conn_dir, "20261203T050000Z", [([txn("t2", 2.0)], [], ["t1"])],
+                    cursor_before="after-20261202T050000Z")
+        assert list(transform_plaid.load(str(conn_dir), config).TransactionId) == ["t2"]
+
+
+class TestAccounts:
     def test_mask_from_newest_accounts(self, conn_dir, config):
         """Account masks come from accounts_get.json; an account only in a later fetch is still named."""
         write_fetch(conn_dir, "20261201T050000Z", [([], [], [])], accounts=ACCOUNTS[:1])
