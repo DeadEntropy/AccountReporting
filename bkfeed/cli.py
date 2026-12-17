@@ -23,12 +23,12 @@ from bkfeed.plaid_utils import describe_error
 
 def _print_fetches(results) -> int:
     """One line per connection (failures on stderr); 1 if any failed."""
-    from bkfeed import daily
+    from bkfeed import refresh
 
     failed = 0
     for label, result in results:
         failed += isinstance(result, Exception)
-        print(f"  {daily.describe(label, result)}", file=sys.stderr if isinstance(result, Exception) else sys.stdout)
+        print(f"  {refresh.describe(label, result)}", file=sys.stderr if isinstance(result, Exception) else sys.stdout)
     return 1 if failed else 0
 
 
@@ -44,14 +44,14 @@ def _cmd_fetch(settings: config.Settings, args: argparse.Namespace, command_pref
     return _print_fetches(fetch.fetch_many(settings, labels))
 
 
-def _cmd_run_daily(settings: config.Settings, args: argparse.Namespace, command_prefix: str) -> int:
-    from bkfeed import daily
+def _cmd_refresh(settings: config.Settings, args: argparse.Namespace, command_prefix: str) -> int:
+    from bkfeed import refresh
 
     if not settings.enabled_labels():
         print("No enabled connection in bkconfig.ini.", file=sys.stderr)
         return 2
-    print(f"bkfeed run-daily ({settings.environment}) -> {settings.plaid_path}")
-    return _print_fetches(daily.run_daily(settings).fetches)
+    print(f"bkfeed refresh ({settings.environment}) -> {settings.plaid_path}")
+    return _print_fetches(refresh.refresh(settings).fetches)
 
 
 def _exit_on_sigterm(signum, frame) -> None:
@@ -64,9 +64,12 @@ def _cmd_serve(settings: config.Settings, args: argparse.Namespace, command_pref
     from bkfeed import scheduler
 
     setup_logging(timestamps=True)
+    # `docker stop` sends SIGTERM to the container's main process (this one). Without a handler, PID 1 ignores it:
+    # Docker would wait 10 s and then kill it, maybe while a fetch folder is being written. With it, serve exits at
+    # once and cleanly (the unfinished folder is removed, the lock released).
     signal.signal(signal.SIGTERM, _exit_on_sigterm)
     try:
-        scheduler.serve(lambda: config.load(args.config, args.env))  # read again before every check
+        scheduler.serve(lambda: config.load(args.config, args.env))  # read again every few minutes
     except config.ConfigError as exc:
         print(f"bkfeed: {exc}", file=sys.stderr)
         return 2
@@ -143,7 +146,7 @@ def _cmd_reauth(settings: config.Settings, args: argparse.Namespace, command_pre
     return 0
 
 
-COMMANDS = {"fetch": _cmd_fetch, "run-daily": _cmd_run_daily, "serve": _cmd_serve, "status": _cmd_status,
+COMMANDS = {"fetch": _cmd_fetch, "refresh": _cmd_refresh, "serve": _cmd_serve, "status": _cmd_status,
             "reauth": _cmd_reauth}
 
 
@@ -158,9 +161,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_fetch = sub.add_parser("fetch", help="pull new transactions and store the raw responses")
     p_fetch.add_argument("labels", nargs="*", help="connections to fetch (default: every enabled connection)")
 
-    sub.add_parser("run-daily", help="the daily job, now: fetch every enabled connection")
+    sub.add_parser("refresh", help="bring the data up to date now: fetch every enabled connection")
     sub.add_parser(
-        "serve", help="run the daily job every day at [schedule] time, forever (the container's main command)"
+        "serve", help="refresh at the times in [schedule], forever (the container's main command)"
     )
 
     p_status = sub.add_parser(

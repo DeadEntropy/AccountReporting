@@ -1,22 +1,25 @@
-"""`bkfeed serve`: run the daily job at the configured time, forever (the pipeline container's main command).
+"""`bkfeed serve`: run the refresh at the times in `[schedule]`, forever (the pipeline container's main command).
 
-When a connection is due needs no state of its own: it comes from what fetches already leave behind, the fetch log
-(every attempt, failures included) and the raw folders (every success, also if the log couldn't be written).
+A run always fetches **every** enabled connection. The only decision is **whether a run is due**, and it needs no
+state of its own: it comes from what fetches already leave behind, the fetch log (every attempt, failures included)
+and the raw folders (every success, also if the log couldn't be written).
 
-- A connection is **due** when nothing was attempted for it since the most recent scheduled time (`[schedule] time`
-  in `[schedule] timezone`, never the container's clock). That covers the daily run, a run missed while the server
-  was off (caught up once at start-up, not once per missed day), and a manual `fetch` earlier that day (not repeated).
-- A connection whose fetch **failed** was attempted, so it is not retried the same day: a `needs sign-in` would just
-  fail again, a temporary error is covered by the next day's run, and `status` reports both.
+- A run is **due** when some enabled connection has no attempt since the most recent scheduled time (schedule.py;
+  local to `[schedule] timezone`, never the container's clock). That covers each scheduled time, and a run missed
+  while the server was off: caught up once at start-up, not once per missed run.
+- A connection whose fetch **failed** was attempted, so a failure doesn't trigger another run before the next
+  scheduled time: a `needs sign-in` would just fail again, a temporary error is covered by the next run, and `status`
+  reports both.
 - A run that **could not start** (another fetch holds the lock, or the Plaid client can't be built, e.g. production's
-  secret is left out on purpose) logs no attempt, so it stays due: it is retried every RETRY_AFTER.
+  secret is left out on purpose) logs no attempt, so it stays due: it is retried after `[schedule] retry_after`.
+- To fetch at any other time: `bkfeed fetch [label...]` or `bkfeed refresh`.
 
 `bkconfig.ini` is read again every few minutes (MAX_SLEEP_S), so `enabled = false` pauses a connection and a new
 `[schedule]` takes effect without restarting `serve` and without waiting for the old wake time. While the settings
 file can't be read, nothing is fetched (not with the old settings).
 
-The pure functions (times, what is due, when to wake) are separate from the loop, so they can be tested without
-sleeping. Diagnostics go through logging (cli.setup_logging adds timestamps for `serve`).
+The decisions (is a run due, when to wake) are separate from the loop, so they can be tested without sleeping.
+Diagnostics go through logging (cli.setup_logging adds timestamps for `serve`).
 """
 
 from __future__ import annotations
@@ -24,52 +27,16 @@ from __future__ import annotations
 import datetime as dt
 import logging
 import time as clock
-from dataclasses import dataclass
 from typing import Callable
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from bkfeed import daily, fetch_log, raw_files_handler
+from bkfeed import fetch_log, raw_files_handler, refresh
 from bkfeed.config import ConfigError, Settings
 from bkfeed.plaid_utils import describe_error
 
-RETRY_AFTER = dt.timedelta(minutes=15)  # wait after a run that could not start before trying again
-MAX_SLEEP_S = 300  # sleep in short steps, so a clock change or a suspended host can't make serve oversleep
+MAX_SLEEP_S = 300  # sleep in short steps: settings edits apply within minutes; a clock change can't make serve oversleep
 FOLDER_FORMAT = "%Y%m%dT%H%M%SZ"  # raw folder names (file_utils.utc_stamp)
 
 log = logging.getLogger(__name__)
-
-
-@dataclass(frozen=True)
-class Schedule:
-    at: dt.time  # local time of day
-    tz: ZoneInfo
-
-    @classmethod
-    def from_settings(cls, settings: Settings) -> Schedule:
-        """The `[schedule]` settings, checked (ConfigError), so serve fails at start rather than at run time."""
-        try:
-            hours, minutes = settings.schedule_time.split(":")
-            at = dt.time(int(hours), int(minutes))
-        except ValueError:
-            raise ConfigError(f"[schedule] time must look like HH:MM (e.g. 05:00), got {settings.schedule_time!r}") from None
-        try:
-            tz = ZoneInfo(settings.timezone)
-        except (ZoneInfoNotFoundError, ValueError):
-            raise ConfigError(f"[schedule] timezone is not a known time zone: {settings.timezone!r}") from None
-        return cls(at, tz)
-
-    def _on(self, day: dt.date) -> dt.datetime:
-        return dt.datetime.combine(day, self.at, tzinfo=self.tz)
-
-    def latest(self, now: dt.datetime) -> dt.datetime:
-        """The most recent scheduled moment at or before `now` (yesterday's if today's hasn't come yet)."""
-        today = self._on(now.astimezone(self.tz).date())
-        return today if today <= now else self._on(today.date() - dt.timedelta(days=1))
-
-    def next(self, now: dt.datetime) -> dt.datetime:
-        """The first scheduled moment strictly after `now`."""
-        today = self._on(now.astimezone(self.tz).date())
-        return today if today > now else self._on(today.date() + dt.timedelta(days=1))
 
 
 def _folder_time(name: str) -> dt.datetime | None:
@@ -82,8 +49,8 @@ def _folder_time(name: str) -> dt.datetime | None:
 def last_attempts(settings: Settings, now: dt.datetime) -> dict[str, dt.datetime | None]:
     """Per enabled connection, when a fetch was last attempted: the newest of its fetch log entries and of its raw
     folders (None if neither exists). Times after `now` are ignored: they can't be real attempts (a clock that moved
-    back, or an edited log on the share), and trusting them would hold the connection back for good. A fetch log that
-    can't be read is skipped with a warning: the raw folders still show every success."""
+    back, or an edited log on the share), and trusting them would hold the runs back for good. A fetch log that can't
+    be read is skipped with a warning: the raw folders still show every success."""
     from bkfeed.status import parse_time
 
     latest: dict[str, dt.datetime | None] = {label: None for label in settings.enabled_labels()}
@@ -116,62 +83,61 @@ def last_attempts(settings: Settings, now: dt.datetime) -> dict[str, dt.datetime
     return latest
 
 
-def due_labels(settings: Settings, schedule: Schedule, now: dt.datetime) -> list[str]:
-    """Enabled connections with no attempt since the most recent scheduled time, in configured order."""
-    since = schedule.latest(now)
-    return [label for label, when in last_attempts(settings, now).items() if when is None or when < since]
+def run_is_due(settings: Settings, now: dt.datetime) -> bool:
+    """Whether some enabled connection has no attempt since the most recent scheduled time."""
+    since = settings.schedule.latest(now)
+    return any(when is None or when < since for when in last_attempts(settings, now).values())
 
 
-def check(settings: Settings, schedule: Schedule, now: dt.datetime) -> dt.datetime:
-    """Run the daily job for the connections that are due, log the outcome, and return when to check again."""
-    labels = due_labels(settings, schedule, now)
-    if not labels:
+def refresh_if_due(settings: Settings, now: dt.datetime) -> dt.datetime:
+    """Run the refresh (every enabled connection) if a run is due, log the outcome, and return when to check again:
+    the next scheduled time, or sooner to retry a run that could not start."""
+    schedule = settings.schedule
+    if not settings.enabled_labels() or not run_is_due(settings, now):
         return schedule.next(now)
-    log.info("Daily run (%s): %s", settings.environment, ", ".join(labels))
+    log.info("Refresh (%s): %s", settings.environment, ", ".join(settings.enabled_labels()))
     try:
-        result = daily.run_daily(settings, labels)
+        result = refresh.refresh(settings)
     except Exception as exc:  # noqa: BLE001 -- nothing was attempted: stays due, retried soon
-        retry = now + RETRY_AFTER
-        log.error("Run not started: %s. Retrying at %s.", describe_error(exc), _local(retry, schedule))
+        retry = now + schedule.retry_after
+        log.error("Refresh not started: %s. Retrying at %s.", describe_error(exc), _local(retry, settings))
         return min(schedule.next(now), retry)
     for label, outcome in result.fetches:
-        (log.error if isinstance(outcome, Exception) else log.info)("%s", daily.describe(label, outcome))
+        (log.error if isinstance(outcome, Exception) else log.info)("%s", refresh.describe(label, outcome))
     return schedule.next(now)
 
 
-def _local(when: dt.datetime, schedule: Schedule) -> str:
-    return f"{when.astimezone(schedule.tz):%a %Y-%m-%d %H:%M %Z}"
+def _local(when: dt.datetime, settings: Settings) -> str:
+    return f"{when.astimezone(settings.schedule.tz):%a %Y-%m-%d %H:%M %Z}"
+
+
+def _describe_settings(settings: Settings) -> str:
+    return (f"{settings.environment}; refresh at {settings.schedule.describe()}; connections: "
+            f"{', '.join(settings.enabled_labels()) or 'none enabled'}; raw files in {settings.plaid_path}")
 
 
 def _utc_now() -> dt.datetime:
     return dt.datetime.now(dt.timezone.utc)
 
 
-def _describe_settings(settings: Settings, schedule: Schedule) -> str:
-    return (f"{settings.environment}; daily run at {schedule.at:%H:%M} {settings.timezone}; connections: "
-            f"{', '.join(settings.enabled_labels()) or 'none enabled'}; raw files in {settings.plaid_path}")
-
-
 def serve(load_settings: Callable[[], Settings], *, now: Callable[[], dt.datetime] = _utc_now,
           sleep: Callable[[float], None] = clock.sleep) -> None:
-    """Check, run what is due, wait for the next check; forever.
+    """Refresh when due, wait for the next check; forever.
 
     `load_settings` reads bkconfig.ini: at start (a ConfigError, e.g. a bad schedule, is raised) and again after every
     step of at most MAX_SLEEP_S, so an edit applies within minutes, not at the old wake time: changed settings trigger
     a check at once (a new schedule then gives the new wake time; a disabled connection is no longer fetched). A file
     that can't be read fetches nothing until it can. A failure inside a check is logged and the loop goes on."""
     settings = load_settings()
-    schedule = Schedule.from_settings(settings)
-    log.info("bkfeed serve: %s", _describe_settings(settings, schedule))
+    log.info("bkfeed serve: %s", _describe_settings(settings))
     wake = now()  # first check at once (catches up a missed run)
     logged_wake = settings_error = None
     while True:
         current = now()
         try:
             new_settings = load_settings()
-            new_schedule = Schedule.from_settings(new_settings)
         except ConfigError as exc:  # don't fetch with settings the operator has since changed
-            wake = max(wake, current + RETRY_AFTER)
+            wake = max(wake, current + settings.schedule.retry_after)
             if str(exc) != settings_error:
                 settings_error = str(exc)
                 log.error("Settings can't be read, nothing fetched until they can: %s", exc)
@@ -180,19 +146,19 @@ def serve(load_settings: Callable[[], Settings], *, now: Callable[[], dt.datetim
         if settings_error is not None:
             settings_error = None
             log.info("Settings readable again.")
-        if new_settings != settings or new_schedule != schedule:
-            settings, schedule = new_settings, new_schedule
-            log.info("Settings changed: %s", _describe_settings(settings, schedule))
+        if new_settings != settings:
+            settings = new_settings
+            log.info("Settings changed: %s", _describe_settings(settings))
             wake = current  # check now with the new settings
         if current >= wake:
             try:
-                wake = check(settings, schedule, current)
+                wake = refresh_if_due(settings, current)
             except Exception as exc:  # noqa: BLE001 -- e.g. the share is unreachable: never let the scheduler die
-                wake = current + RETRY_AFTER
+                wake = current + settings.schedule.retry_after
                 log.error("Check failed: %s", describe_error(exc))
         if wake != logged_wake:
             logged_wake = wake
-            log.info("Next check %s", _local(wake, schedule))
+            log.info("Next check %s", _local(wake, settings))
         _sleep_step(wake, now, sleep)
 
 

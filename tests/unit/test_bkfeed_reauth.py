@@ -136,8 +136,7 @@ def test_reset_login_sandbox(secrets):
 
 def _settings(secrets):
     return Settings(environment="sandbox", connections={"bank-a": Connection("bank-a", None, True)},
-                    plaid_path=secrets.parent / "plaid", secrets_path=secrets, data_path=secrets.parent / "data",
-                    schedule_time="05:00", timezone="America/New_York")
+                    plaid_path=secrets.parent / "plaid", secrets_path=secrets, data_path=secrets.parent / "data")
 
 
 def test_cli_reauth(secrets, monkeypatch, capsys):

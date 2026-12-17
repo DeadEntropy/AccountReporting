@@ -39,7 +39,7 @@ ENV PLAID_PATH=/plaid \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1
 
-# Main process: the scheduler (daily run at [schedule] time). One-off commands in the running container:
-# `docker compose exec <service> bkfeed status | fetch [label...] | run-daily | reauth <label>`.
+# Main process: the scheduler (refresh at the times in [schedule]). One-off commands in the running container:
+# `docker compose exec <service> bkfeed status | fetch [label...] | refresh | reauth <label>`.
 ENTRYPOINT ["bkfeed"]
 CMD ["serve"]

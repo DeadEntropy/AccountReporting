@@ -21,7 +21,7 @@ from bkfeed.config import Settings
 NEEDS_SIGN_IN = "needs sign-in"  # the bank ended the access: re-authenticate (update mode, same connection, no slot)
 FAILING = "failing"  # the last fetch failed for another reason (often temporary: the next run retries)
 CONSENT_SOON = "consent expires soon"  # still working; re-authenticate before the date to avoid a gap
-STALE = "stale"  # no successful fetch for too long, though no failure was logged (the job isn't running?)
+STALE = "stale"  # two scheduled runs passed without a successful fetch, and no failure was logged (serve not running?)
 NEVER_FETCHED = "never fetched"
 DISABLED = "disabled"
 OK = "ok"
@@ -30,7 +30,6 @@ HEALTHY = (OK, DISABLED)
 # Plaid error codes that only a new sign-in at the bank fixes.
 SIGN_IN_CODES = frozenset({"ITEM_LOGIN_REQUIRED"})
 CONSENT_WARNING = dt.timedelta(days=30)
-STALE_AFTER = dt.timedelta(days=2)  # daily fetches: one missed run is tolerated, two are not
 
 
 @dataclass(frozen=True)
@@ -151,8 +150,8 @@ def connection_status(settings: Settings, label: str, log: list[dict], now: dt.d
         state, detail = NEVER_FETCHED, "no successful fetch yet"
     elif consent is not None and consent - now <= CONSENT_WARNING:
         state, detail = CONSENT_SOON, f"consent expires {consent:%Y-%m-%d} -> {command_prefix} reauth {label} before then"
-    elif last_success is None or now - last_success > STALE_AFTER:
-        state, detail = STALE, f"no fetch for more than {STALE_AFTER.days} days; is the daily job running?"
+    elif last_success is None or last_success < settings.schedule.previous(now):  # one missed run is tolerated
+        state, detail = STALE, "two scheduled runs passed without a fetch; is `bkfeed serve` running?"
     else:
         state, detail = OK, ""
 

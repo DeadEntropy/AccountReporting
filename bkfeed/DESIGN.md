@@ -61,13 +61,15 @@ bkfeed/
   fetch_log.py          fetch log: one line per connection per attempt, failures included
   status.py             status(): health of each connection, from the stored files only
   reauth.py             start_reauth(), complete_reauth(): update mode for an existing connection
-  daily.py              run_daily(): fetch every enabled connection (the bkanalysis build joins once the Plaid
+  refresh.py            refresh(): fetch every enabled connection (the bkanalysis build joins once the Plaid
                         source exists); describe(): the one-line outcome per connection
-  scheduler.py          serve(): run what is due, sleep until the next check, repeat. Pure parts (Schedule,
-                        due_labels, check) are separate from the loop
+  schedule.py           Schedule: the [schedule] settings (times, days, time zone, retry delay), the scheduled
+                        moments they give. Pure; used by config, the scheduler and status
+  scheduler.py          serve(): refresh when due, wait for the next check, repeat. The decisions (run_is_due,
+                        refresh_if_due) are separate from the loop
 ```
 
-- `bkfeed` may import `bkanalysis` (for the build step in `run_daily()`); never the other way round.
+- `bkfeed` may import `bkanalysis` (for the build step in `refresh()`); never the other way round.
 - Notebooks import the modules (`from bkfeed import fetch`) instead of copying code.
 
 ## Commands
@@ -76,20 +78,20 @@ bkfeed/
 |---|---|---|
 | `reauth <label>` | Update mode on an existing connection: prints a Hosted Link URL, waits for the sign-in, shows the connection's state | Same connection, same token, no new slot, nothing written (see "Re-authentication") |
 | `fetch [label…]` | `/transactions/sync` + `/accounts/get` + `/item/get` → raw files | One-off pull |
-| `run-daily` | `fetch` all enabled connections (then the `bkanalysis` build, once the Plaid source exists) | What the scheduler runs |
-| `serve` | Long-running scheduler: `run-daily` at the configured time | The container's main command |
+| `refresh` | Bring the data up to date now: `fetch` all enabled connections (then the `bkanalysis` build, once the Plaid source exists) | What the scheduler runs |
+| `serve` | Long-running scheduler: `refresh` at the times in `[schedule]` | The container's main command |
 | `status [--json]` | Per connection: state, last successful fetch, last error, consent expiry, when Plaid last got data from the bank | Makes failures visible instead of silently stale data. Offline (see "Status"); exit 1 if any connection needs attention |
 
 There is **no `link` command**, on purpose: see "Linking".
 
-Dropped (2026-12-16): `list` (shown by `status`), `verify-tokens` (every daily fetch proves the token works, and
+Dropped (2026-12-16): `list` (shown by `status`), `verify-tokens` (every scheduled fetch proves the token works, and
 `status` shows when it stops), `revoke` (a rare emergency, done at the bank or with `/item/remove` by hand; it frees no
 slot, so it isn't worth a command that can be typed by mistake).
 
 Implemented so far: **`reauth`**, **`status`**, **`fetch`** (v1, tested against Plaid sandbox: full sync, then incremental from the stored cursor,
-both from the command line and in the container with the raw files on the NAS share), **`run-daily`** and **`serve`**
+both from the command line and in the container with the raw files on the NAS share), **`refresh`** and **`serve`**
 (tested against Plaid sandbox, from the command line and in the hardened container: scheduled run, `docker stop`).
-`run-daily` fetches only, for now: the `bkanalysis` build joins it once the Plaid source transform exists.
+`refresh` fetches only, for now: the `bkanalysis` build joins it once the Plaid source transform exists.
 
 Out of scope: transforming data (that's `bkanalysis`), webhooks, any web server or open port, money movement.
 
@@ -156,30 +158,31 @@ The proof of concept (outside this repo) had the working code: credentials loadi
 
 ### Trigger
 
-- **Scheduled**, once a day at **05:00 local time**, by the container itself (option A): the container's main
-  command is `bkfeed serve`, a long-running loop that calls `run_daily()` in-process (`fetch` for every enabled
-  connection, then the `bkanalysis` build). Compose runs it with `restart: always`. Outbound only; no webhook.
-- **What is due** comes from the files fetches already leave (no separate state): a connection is due when nothing
-  was attempted for it (fetch log entry or raw folder) since the most recent scheduled time, in `[schedule]
-  timezone`. So:
-  - **missed runs**: if the server was off at 05:00, `serve` fetches once at start-up, not once per missed day;
-  - a manual `fetch` after 05:00 is not repeated the same day;
-  - a connection whose fetch **failed** is not retried the same day (a `needs sign-in` would fail again; a temporary
-    error is covered by the next day's run; `status` reports both);
+- **Scheduled** by the container itself (option A), at the times in `[schedule]` (default 05:00 every day, New York
+  time): the container's main command is `bkfeed serve`, a long-running loop that calls `refresh()` in-process
+  (`fetch` for every enabled connection, then the `bkanalysis` build). Compose runs it with `restart: always`.
+  Outbound only; no webhook.
+- A run always fetches **every** enabled connection; `serve` only decides **whether a run is due**, from the files
+  fetches already leave (no separate state): a run is due when some enabled connection has no attempt (fetch log entry
+  or raw folder) since the most recent scheduled time. So:
+  - **missed runs**: if the server was off at the scheduled time, `serve` runs once at start-up, not once per missed
+    run;
+  - a connection whose fetch **failed** was attempted: it doesn't trigger another run before the next scheduled time
+    (a `needs sign-in` would fail again; a temporary error is covered by the next run; `status` reports both);
   - a run that **could not start** (lock taken, Plaid client can't be built) logs no attempt, so it stays due and is
-    retried every 15 minutes.
-  - attempt times in the future are ignored (a clock moved back, or an edited log on the share would otherwise hold a
-    connection back for good); a fetch log that can't be read is skipped with a warning (the raw folders still show
+    retried after `[schedule] retry_after`;
+  - attempt times in the future are ignored (a clock moved back, or an edited log on the share would otherwise hold
+    the runs back for good); a fetch log that can't be read is skipped with a warning (the raw folders still show
     every success).
 - `serve` reads `bkconfig.ini` again every 5 minutes and checks at once when it changed: `enabled = false` pauses a
   connection, and a new `[schedule]` applies, without a restart and without waiting for the old wake time. While the
   file can't be read, nothing is fetched (not with the old settings).
-- `serve` checks `[schedule]` at start (a bad time or time zone stops it at once, not at 05:00), sleeps in steps of at
-  most 5 minutes (a clock change or a suspended host can't make it oversleep), never dies on a failed check, and
-  exits cleanly on `SIGTERM` (`docker stop`; a fetch folder still being written is removed). `tzdata` comes with the
-  `[feed]` extra: the slim image has no time zone database.
+- A bad `[schedule]` is a config error for every command (so `serve` stops at once, not at the first run). `serve`
+  sleeps in steps of at most 5 minutes (a clock change or a suspended host can't make it oversleep), never dies on a
+  failed check, and exits cleanly on `SIGTERM` (`docker stop`; a fetch folder still being written is removed).
+  `tzdata` comes with the `[feed]` extra: the slim image has no time zone database.
 - **Manual**: `docker compose exec <service> bkfeed fetch [label…]` (or `status`, `reauth`) inside the running
-  container; `bkfeed run-daily` runs the whole job now.
+  container; `bkfeed refresh` runs the whole job now. Neither waits for the schedule.
 - One run at a time (lock file). A failed connection doesn't stop the others.
 - A problem that stops every connection stops the run before any attempt and is **not** written to the fetch log:
   the lock already taken (another fetch is running: nothing was attempted), or a Plaid client that can't be built
@@ -205,7 +208,7 @@ One folder per connection per run, written to a temporary name and renamed when 
 ```
 $PLAID_PATH/<env>/<label>/<UTC timestamp>/
   transactions_sync.json   every /transactions/sync page of this run, verbatim, in order
-  accounts_get.json        /accounts/get: accounts + balances (a daily balance history)
+  accounts_get.json        /accounts/get: accounts + balances (a balance history, one point per fetch)
   item_get.json            /item/get: status, consent expiry
   manifest.json            run metadata: time, cursor before/after, counts, request IDs, SDK + API versions
 ```
@@ -244,7 +247,7 @@ States, most urgent first:
 | `failing` | Last attempt failed with another error, or the newest fetch folder can't be read | Usually temporary: the next run retries. A damaged folder: move it aside |
 | `consent expires soon` | Consent ends within 30 days | `reauth` before the date |
 | `never fetched` | No raw folder yet | |
-| `stale` | Last success more than 2 days ago, no failure logged | Is the daily job running? |
+| `stale` | Two scheduled runs passed without a successful fetch (one missed run is tolerated), no failure logged | Is `serve` running? |
 | `ok` / `disabled` | | Nothing |
 
 Without webhooks, Plaid's warnings (`PENDING_EXPIRATION`, `PENDING_DISCONNECT`) never arrive: the consent date in
@@ -254,7 +257,7 @@ Without webhooks, Plaid's warnings (`PENDING_EXPIRATION`, `PENDING_DISCONNECT`) 
 
 Banks end a connection's access now and then (password change, new consent request, expired consent): its fetch
 fails with `ITEM_LOGIN_REQUIRED`, `status` shows `needs sign-in`, and the other connections keep updating. The
-daily job never waits for a person: it just fails that connection each day until it is repaired.
+scheduled refresh never waits for a person: it just fails that connection at each run until it is repaired.
 
 `bkfeed reauth <label>` repairs it on Plaid's side:
 
@@ -291,9 +294,11 @@ Settings: `config/bkconfig.ini` (no secrets, no paths; `*.ini` is gitignored), k
 [bkfeed]
 environment = production            ; sandbox | production
 
-[schedule]
-time     = 05:00
-timezone = America/New_York
+[schedule]                          ; every setting optional; these are the defaults
+times       = 05:00                 ; one or more, comma-separated: 05:00, 17:00 = twice a day
+days        = daily                 ; or weekdays, comma-separated: mon, thu = twice a week
+timezone    = America/New_York      ; the times are local to it, never the container's clock
+retry_after = 15                    ; minutes before retrying a run that could not start
 
 [connection:<label>]                ; one section per bank login (Plaid Item)
 institution_id = ins_...
@@ -367,8 +372,11 @@ Mounts:
 
 ## Decisions log
 
-- Daily run at 05:00 local time, scheduled **inside the container** (`bkfeed serve`, like chore-aisist), not by
-  host cron or a systemd timer.
+- Runs scheduled **inside the container** (`bkfeed serve`, like chore-aisist), not by host cron or a systemd timer;
+  when, in `[schedule]` (default 05:00 every day, New York time): times + weekdays, no cron expression (no extra
+  dependency).
+- A run fetches every enabled connection; `serve` only decides whether a run is due (no per-connection selection).
+  Off-schedule fetches are manual: `bkfeed fetch [label…]` or `bkfeed refresh`.
 - Raw Plaid data on the NAS next to the dashboard data (not inside it); secrets on local disk.
 - Settings in `config/bkconfig.ini`, paths in environment variables, secrets in `.env`: same conventions as the
   dashboard image and `bkanalysis`.

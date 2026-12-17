@@ -11,6 +11,7 @@ from plaid import PlaidError  # noqa: E402
 from plaid.core.api_error import ApiError  # noqa: E402
 
 from bkfeed import cli, fetch, fetch_log, raw_files_handler, secret_store, status  # noqa: E402
+from bkfeed.schedule import Schedule  # noqa: E402
 from bkfeed.config import Connection, Settings  # noqa: E402
 
 NOW = dt.datetime(2026, 12, 16, 12, 0, 0, tzinfo=dt.timezone.utc)
@@ -23,7 +24,6 @@ def settings(tmp_path):
         environment=ENV,
         connections={"bank-a": Connection("bank-a", "ins_1", True), "off": Connection("off", None, False)},
         plaid_path=tmp_path / "plaid", secrets_path=tmp_path / "secrets", data_path=tmp_path / "data",
-        schedule_time="05:00", timezone="America/New_York",
     )
 
 
@@ -67,6 +67,21 @@ def test_recent_fetch_is_ok(settings):
 def test_old_fetch_is_stale(settings):
     _fetched(settings, NOW - dt.timedelta(days=3))
     assert _state(settings).state == status.STALE
+
+
+@pytest.mark.parametrize("fetched_utc, state", [
+    ((2026, 12, 15, 10, 0, 5), status.OK),  # yesterday's 05:00 run (New York); only today's was missed
+    ((2026, 12, 15, 9, 59), status.STALE),  # before yesterday's run: two missed
+])
+def test_one_missed_run_is_tolerated_two_are_not(settings, fetched_utc, state):
+    _fetched(settings, dt.datetime(*fetched_utc, tzinfo=dt.timezone.utc))  # NOW is 07:00 in New York
+    assert _state(settings).state == state
+
+
+def test_stale_follows_the_schedule(settings):
+    weekly = Settings(**{**settings.__dict__, "schedule": Schedule.parse("05:00", "mon")})  # NOW is a Wednesday
+    _fetched(weekly, NOW - dt.timedelta(days=2, hours=1))  # Monday's run
+    assert _state(weekly).state == status.OK  # 2 days old, but no run was missed
 
 
 def test_login_required_after_last_success_needs_sign_in(settings):
