@@ -89,6 +89,10 @@ accounts = {...}
 - **A temporary gap is accepted:** a transaction bought on or before the cutoff but posted after the statement was
   downloaded (late refund, hotel bill, same-day charge) is missing until the next statement download, which has it.
   Matching rows across the boundary belongs to a later reconciliation report, not to the build.
+- **Possible later: an overlap check** that closes that gap at once: in the few days before the cutoff, add the
+  Plaid rows with no matching statement row (same account and amount, close date, matched one-to-one). Left out for
+  now on purpose: it is the most complex option, and a wrong non-match (an amount or date that differs between the
+  two sources) would count a transaction twice. Decide once the reconciliation report shows how often the gap occurs.
 - An account with no statement rows takes every Plaid row, with a warning (a name in `[Plaid] accounts` that doesn't
   match the statements' account name would otherwise duplicate its whole history silently).
 - A missing `[Plaid] folder`, or an `IncompleteHistoryError`, stops the build: no output rather than wrong output.
