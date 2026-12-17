@@ -36,6 +36,9 @@ from bkanalysis.transforms.plaid import transform_plaid
 
 logger = logging.getLogger(__name__)
 
+# Columns of the Plaid rows that the statements don't have (kept by `merge`, dropped before processing).
+PLAID_ONLY_COLUMNS = ["TransactionId", "PostedDate", "MerchantName", "MCC"]
+
 
 def load_all(config) -> pd.DataFrame:
     """Posted transactions of the configured accounts of every connection under `[Plaid] folder`, from its raw files.

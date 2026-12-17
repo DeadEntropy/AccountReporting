@@ -99,10 +99,10 @@ def plaid_folder(tmp_path):
     """<PLAID_PATH>/production with two connections (bank-a: card + checking, bank-b: card)."""
     folder = tmp_path / "plaid" / "production"
     write_fetch(raw_files.connection_dir(tmp_path / "plaid", "production", "bank-a"), "20261201T050000Z",
-                [([txn("a1", 10.0, date="2026-11-02"), txn("a2", 20.0, date="2026-11-03", account_id="acc-chk")],
+                [([txn("a1", 10.0, date="2026-11-02", name="MERCHANT1"), txn("a2", 20.0, date="2026-11-03", account_id="acc-chk", name="MERCHANT9")],
                   [], [])])
     write_fetch(raw_files.connection_dir(tmp_path / "plaid", "production", "bank-b"), "20261201T050000Z",
-                [([txn("b1", 30.0, date="2026-11-04", account_id="acc-b")], [], [])], accounts=BANK_B_ACCOUNTS)
+                [([txn("b1", 30.0, date="2026-11-04", account_id="acc-b", name="MERCHANT3")], [], [])], accounts=BANK_B_ACCOUNTS)
     return folder
 
 
@@ -159,14 +159,16 @@ STATEMENT_HEADER = "Number,Date,Account,Amount,Subcategory,Memo\n"  # Barclays f
 
 @pytest.fixture
 def lake_config(config, tmp_path, plaid_folder):
-    """The test config, reading statements from a temporary lake that holds one statement for 'Bank A Credit 1234'
+    """Memos are ones the test mapping knows (processing asks for a mapping at the keyboard otherwise).
+
+    The test config, reading statements from a temporary lake that holds one statement for 'Bank A Credit 1234'
     (up to 2026-11-02, the date of Plaid's a1), and the Plaid folder."""
     lake = tmp_path / "Lake"
     lake.mkdir()
     (lake / "statement.csv").write_text(
         STATEMENT_HEADER
-        + " ,02/11/2026,Bank A Credit 1234,-10.0,Card,MERCHANT A1\n"
-        + " ,15/10/2026,Bank A Credit 1234,-7.5,Card,OLDER PURCHASE\n",
+        + " ,02/11/2026,Bank A Credit 1234,-10.0,Card,MERCHANT1\n"
+        + " ,15/10/2026,Bank A Credit 1234,-7.5,Card,MERCHANT2\n",
         encoding="utf-8")
     parser = configparser.ConfigParser()
     parser.read_dict({section: dict(config.items(section, raw=True)) for section in config.sections()})
@@ -182,7 +184,7 @@ class TestDataManagerWithPlaid:
         df = DataManager(lake_config)._load_raw_data_from_disk()
         card = df[df.Account == "Bank A Credit 1234"]
         # a1 is dated on the statement's last day: the statement row is kept, the Plaid one dropped.
-        assert sorted(card.Memo) == ["MERCHANT A1", "OLDER PURCHASE"]
+        assert sorted(card.Memo) == ["MERCHANT1", "MERCHANT2"]
         assert card.TransactionId.isna().all()
         # The other accounts have no statements: every Plaid row.
         assert sorted(df[df.Account != "Bank A Credit 1234"].TransactionId) == ["a2", "b1"]
@@ -190,5 +192,13 @@ class TestDataManagerWithPlaid:
     def test_without_a_plaid_section_only_statements(self, lake_config):
         lake_config.remove_section("Plaid")
         df = DataManager(lake_config)._load_raw_data_from_disk()
-        assert sorted(df.Memo) == ["MERCHANT A1", "OLDER PURCHASE"]
+        assert sorted(df.Memo) == ["MERCHANT1", "MERCHANT2"]
         assert "TransactionId" not in df.columns
+
+    def test_full_build_with_plaid_rows(self, lake_config):
+        """Through processing: the Plaid-only columns must not reach it (it takes exactly the standard columns)."""
+        dm = DataManager(lake_config)
+        dm.load_data_from_disk()
+        assert sorted(dm.transactions.Account.unique()) == ["Bank A Checking 5678", "Bank A Credit 1234",
+                                                            "Bank B Credit 4321"]
+        assert len(dm.transactions) == 4

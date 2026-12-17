@@ -71,6 +71,9 @@ class DataManager:
     def load_data_from_disk(self) -> None:
         """loads the account data from disk. the location needs to be specified in the config file"""
         df_raw = self._load_raw_data_from_disk()
+        # Processing takes exactly the standard columns: the Plaid-only ones (TransactionId, PostedDate...) aren't
+        # part of the dataset yet.
+        df_raw = df_raw.drop(columns=merge_plaid.PLAID_ONLY_COLUMNS, errors="ignore")
         self.transactions: pd.DataFrame = self._enrich_raw_data(df_raw)[DataManager.COLUMNS].rename(
             {"Currency": "Asset", "Amount": "Quantity"}, axis=1
         )
