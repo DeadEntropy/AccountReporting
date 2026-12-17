@@ -120,8 +120,8 @@ bkfeed/
   fetch_log.py          fetch log: one line per connection per attempt, failures included
   status.py             status(): health of each connection, from the stored files only
   reauth.py             start_reauth(), complete_reauth(): update mode for an existing connection
-  refresh.py            refresh(): fetch every enabled connection (the bkanalysis build joins once the Plaid
-                        source exists); describe(): the one-line outcome per connection
+  refresh.py            refresh(): fetch every enabled connection (the bkanalysis build, statements + Plaid ->
+                        data_manager.csv, joins next); describe(): the one-line outcome per connection
   schedule.py           Schedule: the [schedule] settings (times, days, time zone, retry delay), the scheduled
                         moments they give. Pure; used by config, the scheduler and status
   scheduler.py          serve(): refresh when due, wait for the next check, repeat. The decisions (run_is_due,
@@ -137,7 +137,7 @@ bkfeed/
 |---|---|---|
 | `reauth <label>` | Update mode on an existing connection: prints a Hosted Link URL, waits for the sign-in, shows the connection's state | Same connection, same token, no new slot, nothing written (see "Re-authentication") |
 | `fetch [label…]` | `/transactions/sync` + `/accounts/get` + `/item/get` → raw files | One-off pull |
-| `refresh` | Bring the data up to date now: `fetch` all enabled connections (then the `bkanalysis` build, once the Plaid source exists) | What the scheduler runs |
+| `refresh` | Bring the data up to date now: `fetch` all enabled connections (then the `bkanalysis` build: next step, not yet) | What the scheduler runs |
 | `serve` | Long-running scheduler: `refresh` at the times in `[schedule]` | The container's main command |
 | `status [--json]` | Per connection: state, last successful fetch, last error, consent expiry, when Plaid last got data from the bank | Makes failures visible instead of silently stale data. Offline (see "Status"); exit 1 if any connection needs attention |
 
@@ -150,7 +150,10 @@ slot, so it isn't worth a command that can be typed by mistake).
 Implemented so far: **`reauth`**, **`status`**, **`fetch`** (v1, tested against Plaid sandbox: full sync, then incremental from the stored cursor,
 both from the command line and in the container with the raw files on the NAS share), **`refresh`** and **`serve`**
 (tested against Plaid sandbox, from the command line and in the hardened container: scheduled run, `docker stop`).
-`refresh` fetches only, for now: the `bkanalysis` build joins it once the Plaid source transform exists.
+`refresh` fetches only, for now. The Plaid source exists and `DataManager` merges it with the statements (see "Merge
+with the statements"); the build joining `refresh` is the next step. It needs processing that never waits for a
+person: today, `Process` asks at the keyboard for a memo it can't map and rewrites the mapping files when it
+finishes, neither of which a scheduled run can allow.
 
 Out of scope: transforming data (that's `bkanalysis`), webhooks, any web server or open port, money movement.
 
@@ -281,7 +284,7 @@ $PLAID_PATH/<env>/<label>/<UTC timestamp>/
 
 | What | Where | Why |
 |---|---|---|
-| Raw Plaid files (`PLAID_PATH`) | On the NAS share, **next to** the dashboard's data folder but **not inside** it | Can't be re-fetched, so it sits on the redundant, backed-up storage. The dashboard only needs the final CSV |
+| Raw Plaid files (`PLAID_PATH`) | On the NAS share, **next to** the dashboard's data folder but **not inside** it | Can't be re-fetched beyond the bank's history window, so this storage **must be backed up** (snapshots and an offsite copy): a lost fetch folder is restored from there, never re-fetched (see the decisions log). The dashboard only needs the final CSV |
 | Secrets (`SECRETS_PATH`): `.env`, token store, backups | Server's **local disk**, owner-only permissions | The NAS share is world-writable: fine for data, not for credentials |
 
 **Threat model for the NAS side.** Anyone who can write to the share can alter the raw folders, the newest
@@ -443,3 +446,9 @@ Mounts:
   `BUILD_HELP`), except that config is mounted, not baked in.
 - No seeding: the history starts with the first `bkfeed fetch`, not with the proof of concept's captures.
 - Linking is a library (`bkfeed.link`), called from a notebook, never a command: a slot can't be used by mistake.
+- No Plaid-side repair (`fetch --full` / `--repair`): a lost raw folder is restored from the backups, like a lost
+  statement. The transform refuses a gap between the folders that remain (`IncompleteHistoryError`) instead of
+  guessing; it can't notice a lost **newest** folder (the others still form an unbroken chain), so the backups are the
+  only protection there.
+- **The statements are the source of truth.** Plaid only adds, per account, what is dated after its last statement
+  row; no cutoff dates to configure. No overlap matching for now (see "Merge with the statements").
