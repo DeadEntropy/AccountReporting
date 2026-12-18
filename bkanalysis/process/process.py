@@ -137,8 +137,9 @@ class Process:
         self.map_simple[MEMO_SIMPLE] = self.map_simple[MEMO_SIMPLE].str.strip().str.upper()
 
         mapping = pd.Series(self.map_simple[MEMO_MAPPED].values, index=self.map_simple[MEMO_SIMPLE]).to_dict()
-        # Second lookup, by stable key (memo_key): learned from the rows above, in memory, never saved.
-        by_key, ambiguous_keys = learn_key_mapping(mapping)
+        # Second lookup, by stable key (memo_key): learned from the rows themselves (before duplicate memos collapse
+        # into the dict above, so that two rows that disagree make the key ambiguous), in memory, never saved.
+        by_key, ambiguous_keys = learn_key_mapping(zip(self.map_simple[MEMO_SIMPLE], self.map_simple[MEMO_MAPPED]))
 
         def lookup(memo):
             if memo in mapping:

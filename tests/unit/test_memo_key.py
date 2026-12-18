@@ -36,6 +36,7 @@ transactions = shared.transactions
         ("INTEREST SWEEP PROGRAM AS OF 01/05/24 (MMPUPG)", "INTEREST SWEEP PROGRAM AS OF (MMPUPG)"),
         ("TAXI TRIP 866-576-1039 CA", "TAXI TRIP CA"),
         ("MARKET O 25-11728-88275 SAN JOSE CA", "MARKET O SAN JOSE CA"),
+        ("SHOP 12-34-56789", "SHOP"),  # a dashed number that starts like a date goes whole
         ("BOOKS &AMP; MORE 2592", "BOOKS & MORE"),
         ("7-ELEVEN 34854", "7-ELEVEN"),  # a number inside a name stays
         ("A1 CLEANERS", "A1 CLEANERS"),
@@ -67,6 +68,16 @@ def test_learn_key_mapping_keeps_only_agreeing_keys():
     by_key, ambiguous = learn_key_mapping(mapping)
     assert by_key == {"ZELLE PAYMENT TO PIANO TEACHER": "MUSIC"}
     assert ambiguous == {"ZELLE PAYMENT TO SAM"}
+
+
+def test_duplicate_rows_that_disagree_make_the_key_ambiguous(config, mapping_dir, no_keyboard):  # noqa: F811
+    """the same memo twice with different values: the dict keeps one, the key must still count as ambiguous"""
+    add_memo_rows(mapping_dir, [("SHOP 123456", "COFFEE"), ("SHOP 123456", "TESCO")])
+    by_key, ambiguous = learn_key_mapping([("SHOP 123456", "COFFEE"), ("SHOP 123456", "TESCO")])
+    assert (by_key, ambiguous) == ({}, {"SHOP"})
+    pr = Process(config, interactive=False)
+    df = pr.process(transactions(["SHOP 654321"]))
+    assert (df.iloc[0].MemoMapped, df.iloc[0].Type) == ("SHOP 654321", "")
 
 
 def add_memo_rows(mapping_dir, rows):

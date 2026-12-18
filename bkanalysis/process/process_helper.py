@@ -115,18 +115,23 @@ def memo_key(memo):
         return ""
     key = _KEY_ATM.sub("ATM WITHDRAWAL", memo.strip().upper().replace("&AMP;", "&"))
     key = _KEY_AMAZON_GLUED.sub(r"AMAZON \1", key)
-    for pattern in (_KEY_PHONE, _KEY_DATE, _KEY_DASHED_NUMBER, _KEY_REFERENCES):
+    # dashed numbers before dates, or "12-34-56789" would lose "12-34" as a date and keep "-56789"
+    for pattern in (_KEY_PHONE, _KEY_DASHED_NUMBER, _KEY_DATE, _KEY_REFERENCES):
         key = pattern.sub(" ", key)
     key = re.sub(r"[#:]", " ", key)
     key = _KEY_NUMBER.sub(" ", key)
     return re.sub(" +", " ", key).strip()
 
 
-def learn_key_mapping(mapping):
-    """from the memo mapping {memo: mapped}, the mapping by stable key {key: mapped} for every key whose memos all map
-    to the same value, and the set of keys whose memos disagree (never used)"""
+def learn_key_mapping(rows):
+    """from the memo mapping rows ((memo, mapped) pairs, or a {memo: mapped} dict), the mapping by stable key
+    {key: mapped} for every key whose memos all map to the same value, and the set of keys whose memos disagree (never
+    used). Give the rows themselves when the same memo may appear twice: two rows that disagree make its key
+    ambiguous."""
+    if hasattr(rows, "items"):
+        rows = rows.items()
     values = {}
-    for memo, mapped in mapping.items():
+    for memo, mapped in rows:
         key = memo_key(memo)
         if key and isinstance(mapped, str):
             values.setdefault(key, set()).add(mapped.strip().upper())
