@@ -18,16 +18,19 @@ jobs:
         python-version: ['3.11']
 
     steps:
-      - uses: actions/checkout@v2
+      - uses: actions/checkout@v4
       - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v2
+        uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          enable-cache: true                    # downloaded packages, kept between runs
+          cache-dependency-glob: setup.py       # the dependency list: a new cache when it changes
       - name: Install dependencies
         run: |
-          python -m pip install --upgrade pip
-          python -m pip install flake8 pytest
-          if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
+          uv pip install --system --no-build flake8
       - name: Lint with flake8
         run: |
           # stop the build if there are Python syntax errors or undefined names
@@ -36,7 +39,9 @@ jobs:
           flake8 . --count --exit-zero --max-complexity=10 --max-line-length=127 --statistics
       - name: Install package
         run: |
-          pip install -e .[test]
+          # uv: same packages as pip, installed several times faster. --no-build: dependencies only as ready-built
+          # wheels, so no package's setup script runs (this repo's own package is still installed)
+          uv pip install --system --no-build -e .[test]
       - name: Test with pytest
         run: |
           pytest
