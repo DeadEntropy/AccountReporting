@@ -118,6 +118,10 @@ def _set_group(tmp: Path, gid: int) -> None:
         pass
 
 
+class ReplacedNotSyncedError(OSError):
+    """The file was replaced (readers see the new one), but its folder couldn't be synced to disk afterwards."""
+
+
 def _fsync_dir(folder: Path) -> None:
     """Make the rename itself durable where the system allows it (Linux, macOS). Not possible on Windows, and some
     filesystems don't support it: that is ignored. A real storage error is raised, saying the file was replaced."""
@@ -131,7 +135,8 @@ def _fsync_dir(folder: Path) -> None:
         os.fsync(fd)
     except OSError as exc:
         if exc.errno not in _UNSUPPORTED:
-            raise OSError(exc.errno, f"the file was replaced, but its folder couldn't be synced to disk: {exc.strerror}",
-                          str(folder)) from exc
+            raise ReplacedNotSyncedError(
+                exc.errno, f"the file was replaced, but its folder couldn't be synced to disk: {exc.strerror}", str(folder)
+            ) from exc
     finally:
         os.close(fd)

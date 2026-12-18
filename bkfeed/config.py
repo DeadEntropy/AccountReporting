@@ -42,6 +42,7 @@ class Settings:
     secrets_path: Path
     data_path: Path
     schedule: Schedule = field(default_factory=Schedule.parse)  # [schedule]; the defaults: 05:00 daily, New York
+    build: bool = False  # [bkfeed] build: refresh also rebuilds data_manager.csv (see build.py)
 
     def enabled_labels(self) -> list[str]:
         return [label for label, conn in self.connections.items() if conn.enabled]
@@ -85,6 +86,10 @@ def load(config_file: str | Path | None = None, environment: str | None = None) 
         )
 
     schedule = _load_schedule(parser, path)
+    try:
+        build = parser.getboolean("bkfeed", "build", fallback=False)
+    except ValueError as exc:
+        raise ConfigError(f"[bkfeed] build must be true or false: {exc}") from exc
 
     return Settings(
         environment=env,
@@ -93,6 +98,7 @@ def load(config_file: str | Path | None = None, environment: str | None = None) 
         secrets_path=Path(os.environ.get("SECRETS_PATH", "/secrets")),
         data_path=Path(os.environ.get("DATA_PATH", "/data")),
         schedule=schedule,
+        build=build,
     )
 
 

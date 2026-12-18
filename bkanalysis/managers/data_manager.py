@@ -43,8 +43,9 @@ class DataManager:
     RAW_DESCENDING = ("Date", "Account")
 
     def __init__(self, config=None, interactive=True):
-        """interactive=False: an unattended build (no keyboard prompts, never writes a mapping file; the memos that
-        still need mapping are logged). See `process.Process`."""
+        """interactive=False: an unattended build (no keyboard prompts, never writes a mapping file). The memos that
+        still need mapping are counted in the log and listed in `self.unmapped` after `load_data_from_disk` (see
+        `process.Process.unmapped_report`). See `process.Process`."""
         self._load_config(config)
         self.interactive = interactive
         self.include_xls = True
@@ -53,6 +54,7 @@ class DataManager:
         self.remove_offsetting = True
 
         self.transactions = None
+        self.unmapped = None  # unattended builds: the memos that still need mapping
 
     @property
     def accounts(self):
@@ -112,7 +114,7 @@ class DataManager:
     def _load_raw_data_from_disk(self) -> pd.DataFrame:
         """returns the transaction data from file: the statements, plus the Plaid source when the config has a
         [Plaid] section (only what came after each account's last statement row, see merge_plaid)"""
-        mt = master_transform.Loader(self.config)
+        mt = master_transform.Loader(self.config, strict=not self.interactive)  # unattended: a failed file stops it
         statements = mt.load_all(self.include_xls, self.include_json)
         if "Plaid" not in self.config:
             return statements
@@ -128,7 +130,7 @@ class DataManager:
             remove_offsetting=self.remove_offsetting,
         )
         if not self.interactive:
-            pr.log_unmapped(df)
+            self.unmapped = pr.log_unmapped(df)
         return df
 
     @property

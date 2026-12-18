@@ -97,7 +97,7 @@ accounts = {...}
   match the statements' account name would otherwise duplicate its whole history silently).
 - A missing `[Plaid] folder`, or an `IncompleteHistoryError`, stops the build: no output rather than wrong output.
 
-Not yet: the build in `refresh()`, and the reconciliation report.
+Not yet: the reconciliation report.
 
 ## Code structure
 
@@ -120,8 +120,10 @@ bkfeed/
   fetch_log.py          fetch log: one line per connection per attempt, failures included
   status.py             status(): health of each connection, from the stored files only
   reauth.py             start_reauth(), complete_reauth(): update mode for an existing connection
-  refresh.py            refresh(): fetch every enabled connection (the bkanalysis build, statements + Plaid ->
-                        data_manager.csv, joins next); describe(): the one-line outcome per connection
+  build.py              build(): the bkanalysis build (statements + Plaid -> data_manager.csv, unmapped_memos.csv),
+                        unattended, under the fetch lock; describe(): its one-line outcome
+  refresh.py            refresh(): fetch every enabled connection, then build if [bkfeed] build is on;
+                        describe(): the one-line outcome per connection
   schedule.py           Schedule: the [schedule] settings (times, days, time zone, retry delay), the scheduled
                         moments they give. Pure; used by config, the scheduler and status
   scheduler.py          serve(): refresh when due, wait for the next check, repeat. The decisions (run_is_due,
@@ -137,7 +139,8 @@ bkfeed/
 |---|---|---|
 | `reauth <label>` | Update mode on an existing connection: prints a Hosted Link URL, waits for the sign-in, shows the connection's state | Same connection, same token, no new slot, nothing written (see "Re-authentication") |
 | `fetch [label…]` | `/transactions/sync` + `/accounts/get` + `/item/get` → raw files | One-off pull |
-| `refresh` | Bring the data up to date now: `fetch` all enabled connections (then the `bkanalysis` build: next step, not yet) | What the scheduler runs |
+| `refresh` | Bring the data up to date now: `fetch` all enabled connections, then `build` if `[bkfeed] build` is on | What the scheduler runs; the build runs even if a connection failed (the others' data is still new) |
+| `build` | Rebuild `data_manager.csv` from the statements and the raw Plaid files, without fetching | After mapping memos or adding a statement; exit 1 if it fails |
 | `serve` | Long-running scheduler: `refresh` at the times in `[schedule]` | The container's main command |
 | `status [--json]` | Per connection: state, last successful fetch, last error, consent expiry, when Plaid last got data from the bank | Makes failures visible instead of silently stale data. Offline (see "Status"); exit 1 if any connection needs attention |
 
@@ -150,10 +153,16 @@ slot, so it isn't worth a command that can be typed by mistake).
 Implemented so far: **`reauth`**, **`status`**, **`fetch`** (v1, tested against Plaid sandbox: full sync, then incremental from the stored cursor,
 both from the command line and in the container with the raw files on the NAS share), **`refresh`** and **`serve`**
 (tested against Plaid sandbox, from the command line and in the hardened container: scheduled run, `docker stop`).
-`refresh` fetches only, for now. The Plaid source exists and `DataManager` merges it with the statements (see "Merge
-with the statements"); the build joining `refresh` is the next step. It needs processing that never waits for a
-person: today, `Process` asks at the keyboard for a memo it can't map and rewrites the mapping files when it
-finishes, neither of which a scheduled run can allow.
+**`build`** (and the build in `refresh`) runs `DataManager(interactive=False)`: no prompt, the mapping files are never
+written, a memo with no mapping keeps its cleaned text with an empty Type. Those memos are counted in one log line
+(no memo text or amounts in the logs) and listed in `$DATA_PATH/unmapped_memos.csv`, rewritten on every build, to be
+mapped in the next interactive run. Before building it checks that the `bkanalysis` config reads the Plaid folder of
+the environment bkfeed fetches (`[Plaid] folder` = `$PLAID_PATH/<env>`) and that `DATA_PATH` exists; it reads the raw
+files and writes the outputs under the fetch lock (an older build never replaces a newer one), `unmapped_memos.csv`
+first and `data_manager.csv` last, each atomically: a failed build leaves `data_manager.csv` as it was, unless only
+syncing its folder to disk failed after it was replaced (the failure line says so). A statement file that fails to
+load stops the build (the notebook only prints it and goes on). With `[Market] instr_to_preload` set, the build
+queries Yahoo Finance, so it needs network access.
 
 Out of scope: transforming data (that's `bkanalysis`), webhooks, any web server or open port, money movement.
 
@@ -346,7 +355,7 @@ directory (like `bkanalysis`'s `config/config.ini`, see `config_helper.source`).
 
 | Environment variable | Default | What |
 |---|---|---|
-| `DATA_PATH` | `/data` | Dashboard data folder: the pipeline writes `data_manager.csv` here (same name and default as the dashboard) |
+| `DATA_PATH` | `/data` | Dashboard data folder: the build writes `data_manager.csv` (same name and default as the dashboard) and `unmapped_memos.csv` here. Must exist; never created |
 | `PLAID_PATH` | `/plaid` | Raw Plaid files |
 | `SECRETS_PATH` | `/secrets` | Plaid `.env` (client ID + per-environment secrets), token store, token backups |
 
@@ -355,6 +364,7 @@ Settings: `config/bkconfig.ini` (no secrets, no paths; `*.ini` is gitignored), k
 ```ini
 [bkfeed]
 environment = production            ; sandbox | production
+build       = false                 ; true: refresh rebuilds data_manager.csv after fetching
 
 [schedule]                          ; every setting optional; these are the defaults
 times       = 05:00                 ; one or more, comma-separated: 05:00, 17:00 = twice a day
@@ -376,6 +386,8 @@ enabled        = true               ; false pauses fetching without touching the
   `token-backups/`.
 - Naming accounts (Plaid `account_id` → the dataset's account names) is **not** `bkfeed`'s job: it lives in the
   `bkanalysis` config (`config/config.ini`) used by the Plaid source transform.
+- The build reads that `bkanalysis` config the usual way (`BK_DATA_ROOT/config/config.ini` when `BK_DATA_ROOT` is
+  set, which also makes its relative paths start there).
 
 ## Running in a container
 
@@ -425,7 +437,7 @@ Mounts:
   command, so no timestamps or levels.
 - **Diagnostics go through `logging`**: each module logs to `logging.getLogger(__name__)` (progress while waiting
   for a sign-in, retries, a fetch log that couldn't be written). The library never decides where they go:
-  `cli.setup_logging()` sends the `bkfeed` loggers to stderr from INFO; a notebook calls `logging.basicConfig`;
+  `cli.setup_logging()` sends the `bkfeed` loggers to stderr from INFO and the `bkanalysis` ones from WARNING; a notebook calls `logging.basicConfig`;
   tests read them with `caplog`. `serve` uses the same setup with a UTC timestamp and the level on each line.
 - **What is kept:** output of `docker compose exec ... bkfeed <command>` goes only to the terminal that ran it (the
   reauth URL is never stored). The output of the container's main process (`serve`) goes to Docker's log (`docker

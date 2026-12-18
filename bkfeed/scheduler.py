@@ -29,7 +29,7 @@ import logging
 import time as clock
 from typing import Callable
 
-from bkfeed import fetch_log, raw_files_handler, refresh
+from bkfeed import build, fetch_log, raw_files_handler, refresh
 from bkfeed.config import ConfigError, Settings
 from bkfeed.plaid_utils import describe_error
 
@@ -104,6 +104,8 @@ def refresh_if_due(settings: Settings, now: dt.datetime) -> dt.datetime:
         return min(schedule.next(now), retry)
     for label, outcome in result.fetches:
         (log.error if isinstance(outcome, Exception) else log.info)("%s", refresh.describe(label, outcome))
+    if result.build is not None:  # a failed build isn't retried before the next scheduled run: inputs don't change
+        (log.error if result.build_failed else log.info)("%s", build.describe(result.build))
     return schedule.next(now)
 
 
@@ -113,7 +115,8 @@ def _local(when: dt.datetime, settings: Settings) -> str:
 
 def _describe_settings(settings: Settings) -> str:
     return (f"{settings.environment}; refresh at {settings.schedule.describe()}; connections: "
-            f"{', '.join(settings.enabled_labels()) or 'none enabled'}; raw files in {settings.plaid_path}")
+            f"{', '.join(settings.enabled_labels()) or 'none enabled'}; raw files in {settings.plaid_path}; "
+            + (f"build on -> {settings.data_path}" if settings.build else "build off"))
 
 
 def _utc_now() -> dt.datetime:

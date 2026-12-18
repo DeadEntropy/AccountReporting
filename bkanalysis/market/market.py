@@ -4,6 +4,8 @@ import pandas as pd
 from bkanalysis.market.price import Price
 from typing import Union
 
+logger = logging.getLogger(__name__)
+
 
 class Market:
 
@@ -20,7 +22,7 @@ class Market:
         }
         dropped = sum(len(dict_of_values[asset]) for asset in dict_of_values) - sum(len(v) for v in self._dict.values())
         if dropped > 0:
-            logging.warning(f"Market: dropped {dropped} non-positive price point(s).")
+            logger.warning(f"Market: dropped {dropped} non-positive price point(s).")
         self._dict_sorted_dates = {}
         self.linear_interpolation = linear_interpolation
 

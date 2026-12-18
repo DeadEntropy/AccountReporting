@@ -418,20 +418,16 @@ class Process:
             columns
         ]
 
-    def log_unmapped(self, df, limit=20):
-        """non-interactive mode: log a summary of the memos that still need mapping (see `unmapped_report`)"""
+    def log_unmapped(self, df):
+        """non-interactive mode: log one summary line (counts only: no memo text or amount reaches the log) and return
+        the full list (see `unmapped_report`), for the caller to keep where it belongs"""
         report = self.unmapped_report(df)
-        if report.empty:
-            return report
-        log.warning(
-            "%d transaction(s) on %d memo(s) need mapping (map them in an interactive run):",
-            int(report.Count.sum()),
-            report.MemoSimple.nunique(),
-        )
-        for row in report.head(limit).itertuples(index=False):
-            log.warning("  %-5s %4d  %12.2f %s  %s", row.Reason, row.Count, row.Amount, row.Currency, row.MemoSimple)
-        if len(report) > limit:
-            log.warning("  ... and %d more", len(report) - limit)
+        if not report.empty:
+            log.warning(
+                "%d transaction(s) on %d memo(s) need mapping (map them in an interactive run)",
+                int(report.Count.sum()),
+                report.MemoSimple.nunique(),
+            )
         return report
 
     def save(self, df):

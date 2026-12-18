@@ -22,7 +22,7 @@ Key sections:
 - `[IO]` — input folder (`folder_lake`) and output paths.
 - `[Mapping]` — paths to the memo/type/subtype/master-type mapping CSVs used to categorise transactions.
 - `[Market]` — instrument-to-source overrides (Yahoo Finance, file, hardcoded, Nutmeg) and instruments to preload.
-- One section per institution (e.g. `[Barclays]`, `[Revolut]`, `[Citi]`, `[Fidelity]`...) describing the expected columns and account metadata. Around 25 institution formats are supported (see `bkanalysis/transforms/account_transforms/`).
+- One section per institution (e.g. `[Barclays]`, `[Revolut]`, `[Citi]`, `[Fidelity]`...) describing the expected columns and account metadata. About 30 institution formats are supported (see `bkanalysis/transforms/account_transforms/`).
 
 ### Data root (`BK_DATA_ROOT`)
 
@@ -50,7 +50,7 @@ The copy is only isolated from the source if the cloned `config.ini` uses relati
 ## How the pipeline works
 
 1. **Load** — `transforms.master_transform.Loader` scans the data lake folder and dispatches each file to the institution-specific transform that recognises its columns; everything is normalised to a common schema (`Date, Account, Amount, Subcategory, Memo, Currency, AccountType, SourceFile`). When the config has a `[Plaid]` section, `DataManager` also loads the raw Plaid files (see below) and adds, per account, only the transactions dated after its last statement row: the statements stay the source of truth.
-2. **Process** — `process.process.Process` cleans the memos, maps them to categories (Type / SubType / MasterType plus their "Full" display names), applies manual overrides, and pairs up offsetting intra-account transfers (`process.iat_identification`).
+2. **Process** — `process.process.Process` cleans the memos, maps them to categories (Type / SubType / MasterType plus their "Full" display names), applies manual overrides, and pairs up offsetting intra-account transfers (`process.iat_identification`). A memo with no row in the memo mapping is looked up by its *key*, the memo without its changing parts (references, dates, store numbers…), learned from the existing rows when they agree. By default (`interactive=True`, the notebooks) a memo still unknown is asked at the keyboard and the answers are saved to the mapping files. `DataManager(interactive=False)` is the unattended mode: no prompt, mapping files never written, unknown memos keep their cleaned text with an empty Type and are listed in `DataManager.unmapped`, and a statement file that fails to load stops the build instead of being left out.
 3. **Price** — `managers.MarketManager` resolves each asset to a market symbol, loads price histories (Yahoo Finance via `yfinance`, files, or hardcoded values) and converts everything into a reference currency.
 4. **Analyse** — `managers.TransformationManager` and `managers.FigureManager` compute values by asset, flows, category breakdowns, capital gains and saving rates, and build the Plotly figures used by the webapp.
 
@@ -90,13 +90,13 @@ Both `DataManager` and `MarketManager` support `to_disk()` / `load_pregenerated_
 
 ## Live bank feed (`bkfeed`)
 
-`bkfeed/` is a separate top-level package that pulls transactions from Plaid (transactions product only, read-only) on a schedule and stores the raw responses as append-only files; it is the only part that holds Plaid credentials, and `bkanalysis` never imports it. Its commands (`fetch`, `status`, `reauth`, `refresh`, `serve`), configuration and container setup are described in [bkfeed/DESIGN.md](bkfeed/DESIGN.md). Install with `pip install .[feed]`.
+`bkfeed/` is a separate top-level package that pulls transactions from Plaid (transactions product only, read-only) on a schedule and stores the raw responses as append-only files; it is the only part that holds Plaid credentials, and `bkanalysis` never imports it. Its commands (`fetch`, `status`, `reauth`, `refresh`, `build`, `serve`), configuration and container setup are described in [bkfeed/DESIGN.md](bkfeed/DESIGN.md). `bkfeed build` (and `refresh`, when `[bkfeed] build = true`) runs the unattended `DataManager` on the statements and the raw Plaid files and writes `data_manager.csv` plus `unmapped_memos.csv`, the memos still to map in the next interactive run. Install with `pip install .[feed]`.
 
 ## Tests
 
 ```bash
+pip install -e .[test]
 pytest tests/
-pytest --cov=bkanalysis --cov-report=html tests/
 ```
 
-See [TESTING.md](TESTING.md) for the test layout, fixtures and coverage status. External market-data calls are fully mocked in the test suite.
+See [TESTING.md](TESTING.md) for running a subset, coverage, the test layout and fixtures. External market-data and Plaid calls are mocked in the test suite.
