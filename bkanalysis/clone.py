@@ -86,13 +86,15 @@ def _publish(tmp: Path, src: Path, dst: Path, replace: bool) -> bool:
         return False
     # Only an earlier clone gets here (_check: --replace given and the target has its CLONE.json).
     old = dst.parent / f".{dst.name}.old-{uuid.uuid4().hex[:8]}"
-    dst.rename(old)  # NOSONAR: the target is the user's argument by design, and was just checked to be a clone
+    # The paths are the user's command-line arguments by design (SonarCloud flags them as path traversal): the
+    # protection is that only a folder just checked to be a clone is ever moved aside and deleted.
+    dst.rename(old)
     try:
         tmp.rename(dst)
     except BaseException:
         old.rename(dst)
         raise
-    shutil.rmtree(old, ignore_errors=True)  # NOSONAR: `old` is the earlier clone this function moved aside
+    shutil.rmtree(old, ignore_errors=True)  # the earlier clone this function moved aside
     return True
 
 
