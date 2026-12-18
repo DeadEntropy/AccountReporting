@@ -13,29 +13,28 @@ import secrets
 import stat
 from pathlib import Path
 
+TMP_MARKER = ".tmp."  # in every temporary file's name: `.<random>.tmp.<target name>`
+
 
 def write_csv_atomic(data, path, **to_csv_kwargs) -> None:
     """Write `data` (a DataFrame or Series) to the CSV file `path`, replacing it in one step.
 
     - A reader sees the old file or the new one, never a mix; if writing fails, the old file is left as it was and the
       temporary file is removed.
-    - The new file keeps the old one's permissions (a new file gets the usual ones), so a process that could read the
-      old file can read the new one.
+    - The file is written exactly as `data.to_csv(path, **to_csv_kwargs)` would: the temporary file's name ends with
+      the target's name, so pandas infers the same compression (`.gz`, `.zip`...) from it.
+    - The new file keeps the old one's permissions and group where the system allows it (a new file gets the usual
+      ones), so a process that could read the old file can read the new one.
     - A symlink is followed: its target is replaced, as a plain `to_csv` would write through it.
-
-    `to_csv_kwargs` are passed to `to_csv` (`index=False`...). The text is UTF-8, as `to_csv` writes to a path.
     """
     target = Path(os.path.realpath(path))
     folder = target.parent
-    tmp = folder / f".{target.name}.{secrets.token_hex(6)}.tmp"
+    tmp = folder / f".{secrets.token_hex(6)}{TMP_MARKER}{target.name}"
     try:
-        # "x": a new file (never an existing one), with the permissions the system gives any new file.
-        # newline="": to_csv writes its own line endings (pandas' advice when it is given an open file).
-        with open(tmp, "x", encoding="utf-8", newline="") as f:
-            data.to_csv(f, **to_csv_kwargs)
-            f.flush()
+        data.to_csv(tmp, **to_csv_kwargs)
+        with open(tmp, "rb+") as f:  # to_csv has closed it: force its content to disk before it replaces the target
             os.fsync(f.fileno())
-        _copy_permissions(target, tmp)
+        _copy_owner_group_and_permissions(target, tmp)
         os.replace(tmp, target)
     except BaseException:
         tmp.unlink(missing_ok=True)
@@ -43,14 +42,20 @@ def write_csv_atomic(data, path, **to_csv_kwargs) -> None:
     _fsync_dir(folder)
 
 
-def _copy_permissions(target: Path, tmp: Path) -> None:
-    """Give the replacement the permissions of the file it replaces. A new target keeps the usual permissions the
-    temporary file was created with."""
+def _copy_owner_group_and_permissions(target: Path, tmp: Path) -> None:
+    """Give the replacement the group and permissions of the file it replaces (a new target keeps the usual ones the
+    temporary file was created with). The group can only be set to one the writer belongs to; otherwise it stays the
+    writer's, as it would for any new file."""
     try:
-        mode = stat.S_IMODE(target.stat().st_mode)
+        st = target.stat()
     except FileNotFoundError:
         return
-    os.chmod(tmp, mode)
+    if hasattr(os, "chown") and st.st_gid != tmp.stat().st_gid:
+        try:
+            os.chown(tmp, -1, st.st_gid)
+        except OSError:
+            pass
+    os.chmod(tmp, stat.S_IMODE(st.st_mode))
 
 
 def _fsync_dir(folder: Path) -> None:

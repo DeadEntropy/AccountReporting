@@ -6,14 +6,15 @@ import stat
 import pandas as pd
 import pytest
 
-from bkanalysis.file_io import write_csv_atomic
+from bkanalysis import file_io
+from bkanalysis.file_io import TMP_MARKER, write_csv_atomic
 
 DF = pd.DataFrame({"Date": ["2026-01-02", "2026-01-03"], "Amount": [1.5, -2.0], "Memo": ["CAFÉ", "SHOP, INC"]})
 
 
 def leftovers(folder):
-    """Temporary files left behind in `folder` (hidden .<name>.*.tmp)."""
-    return [p.name for p in folder.iterdir() if p.name.endswith(".tmp")]
+    """Temporary files left behind in `folder` (hidden .<random>.tmp.<name>)."""
+    return [p.name for p in folder.iterdir() if TMP_MARKER in p.name]
 
 
 def test_writes_same_content_as_to_csv(tmp_path):
@@ -44,8 +45,8 @@ def test_failure_keeps_the_old_file_and_removes_the_temporary_one(tmp_path):
     target.write_text("old content\n")
 
     class Broken:
-        def to_csv(self, f, **kwargs):
-            f.write("half written")
+        def to_csv(self, path, **kwargs):
+            open(path, "w").write("half written")
             raise RuntimeError("disk full")
 
     with pytest.raises(RuntimeError, match="disk full"):
@@ -56,7 +57,7 @@ def test_failure_keeps_the_old_file_and_removes_the_temporary_one(tmp_path):
 
 def test_failure_without_an_existing_file_creates_nothing(tmp_path):
     class Broken:
-        def to_csv(self, f, **kwargs):
+        def to_csv(self, path, **kwargs):
             raise RuntimeError("boom")
 
     with pytest.raises(RuntimeError):
@@ -102,6 +103,63 @@ def test_relative_path_in_the_current_folder(tmp_path, monkeypatch):
     assert leftovers(tmp_path) == []
 
 
-def test_missing_folder_raises_and_writes_nothing(tmp_path):
-    with pytest.raises(FileNotFoundError):
+def test_missing_folder_raises_like_to_csv_and_writes_nothing(tmp_path):
+    with pytest.raises(OSError, match="non-existent directory"):
         write_csv_atomic(DF, tmp_path / "missing" / "out.csv")
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_compression_is_inferred_from_the_target_name(tmp_path):
+    target = tmp_path / "out.csv.gz"
+    write_csv_atomic(DF, target, index=False)
+    assert target.read_bytes()[:2] == b"\x1f\x8b"  # gzip
+    assert pd.read_csv(target).equals(DF)
+    assert leftovers(tmp_path) == []
+
+
+def test_explicit_compression_is_passed_through(tmp_path):
+    target = tmp_path / "out.csv"
+    write_csv_atomic(DF, target, index=False, compression="gzip")
+    assert pd.read_csv(target, compression="gzip").equals(DF)
+
+
+@pytest.mark.skipif(not hasattr(os, "chown"), reason="POSIX ownership")
+def test_keeps_the_group_of_the_replaced_file(tmp_path, monkeypatch):
+    target = tmp_path / "out.csv"
+    target.write_text("old\n")
+    real_stat = file_io.Path.stat
+    calls = []
+
+    def fake_stat(self, *args, **kwargs):
+        st = real_stat(self, *args, **kwargs)
+        if self == target:  # pretend the target belongs to another group
+            return os.stat_result((st.st_mode, st.st_ino, st.st_dev, st.st_nlink, st.st_uid, st.st_gid + 1,
+                                   st.st_size, int(st.st_atime), int(st.st_mtime), int(st.st_ctime)))
+        return st
+
+    monkeypatch.setattr(file_io.Path, "stat", fake_stat)
+    monkeypatch.setattr(file_io.os, "chown", lambda path, uid, gid: calls.append((uid, gid)))
+    write_csv_atomic(DF, target, index=False)
+    assert calls == [(-1, real_stat(target).st_gid + 1)]
+
+
+@pytest.mark.skipif(not hasattr(os, "chown"), reason="POSIX ownership")
+def test_a_group_the_writer_cannot_set_is_left_as_is(tmp_path, monkeypatch):
+    target = tmp_path / "out.csv"
+    target.write_text("old\n")
+    real_stat = file_io.Path.stat
+
+    def fake_stat(self, *args, **kwargs):
+        st = real_stat(self, *args, **kwargs)
+        if self == target:
+            return os.stat_result((st.st_mode, st.st_ino, st.st_dev, st.st_nlink, st.st_uid, st.st_gid + 1,
+                                   st.st_size, int(st.st_atime), int(st.st_mtime), int(st.st_ctime)))
+        return st
+
+    def refuse(*args):
+        raise PermissionError("not a member of that group")
+
+    monkeypatch.setattr(file_io.Path, "stat", fake_stat)
+    monkeypatch.setattr(file_io.os, "chown", refuse)
+    write_csv_atomic(DF, target, index=False)
+    assert pd.read_csv(target).equals(DF)
