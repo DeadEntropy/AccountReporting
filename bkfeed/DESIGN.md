@@ -120,8 +120,9 @@ bkfeed/
   fetch_log.py          fetch log: one line per connection per attempt, failures included
   status.py             status(): health of each connection, from the stored files only
   reauth.py             start_reauth(), complete_reauth(): update mode for an existing connection
-  build.py              build(): the bkanalysis build (statements + Plaid -> data_manager.csv, unmapped_memos.csv),
-                        unattended, under the fetch lock; describe(): its one-line outcome
+  build.py              build(): the bkanalysis build (statements + Plaid -> data_manager.csv, unmapped_memos.csv,
+                        then the prices: data_market.csv), unattended, under the fetch lock; describe(): its
+                        one-line outcome
   refresh.py            refresh(): fetch every enabled connection, then build if [bkfeed] build is on;
                         describe(): the one-line outcome per connection
   schedule.py           Schedule: the [schedule] settings (times, days, time zone, retry delay), the scheduled
@@ -161,8 +162,12 @@ the environment bkfeed fetches (`[Plaid] folder` = `$PLAID_PATH/<env>`) and that
 files and writes the outputs under the fetch lock (an older build never replaces a newer one), `unmapped_memos.csv`
 first and `data_manager.csv` last, each atomically: a failed build leaves `data_manager.csv` as it was, unless only
 syncing its folder to disk failed after it was replaced (the failure line says so). A statement file that fails to
-load stops the build (the notebook only prints it and goes on). With `[Market] instr_to_preload` set, the build
-queries Yahoo Finance, so it needs network access.
+load stops the build (the notebook only prints it and goes on). Then, still under the lock, it rebuilds the prices
+the dashboard values the dataset with: `MarketManager(<[bkfeed] ref_currency>).load_prices` (daily, up to today, from
+Yahoo Finance) -> `data_market.csv` + `data_market_asset_map.csv`, the map first and the prices last, each atomically.
+A failure there keeps the previous price files and doesn't undo the dataset: the line reads `ok build: …; prices
+FAILED: … (data_market.csv is unchanged)` and counts as a failed build (exit 1, logged as an error). The build
+therefore needs network access (Yahoo Finance; also for `[Market] instr_to_preload`).
 
 Out of scope: transforming data (that's `bkanalysis`), webhooks, any web server or open port, money movement.
 
@@ -355,7 +360,7 @@ directory (like `bkanalysis`'s `config/config.ini`, see `config_helper.source`).
 
 | Environment variable | Default | What |
 |---|---|---|
-| `DATA_PATH` | `/data` | Dashboard data folder: the build writes `data_manager.csv` (same name and default as the dashboard) and `unmapped_memos.csv` here. Must exist; never created |
+| `DATA_PATH` | `/data` | Dashboard data folder: the build writes `data_manager.csv`, `data_market.csv` + `data_market_asset_map.csv` (same names and default as the dashboard) and `unmapped_memos.csv` here. Must exist; never created |
 | `PLAID_PATH` | `/plaid` | Raw Plaid files |
 | `SECRETS_PATH` | `/secrets` | Plaid `.env` (client ID + per-environment secrets), token store, token backups |
 
@@ -364,7 +369,8 @@ Settings: `config/bkconfig.ini` (no secrets, no paths; `*.ini` is gitignored), k
 ```ini
 [bkfeed]
 environment = production            ; sandbox | production
-build       = false                 ; true: refresh rebuilds data_manager.csv after fetching
+build       = false                 ; true: refresh rebuilds data_manager.csv and data_market.csv after fetching
+ref_currency = USD                  ; currency of data_market.csv's prices: the dashboard's reference currency
 
 [schedule]                          ; every setting optional; these are the defaults
 times       = 05:00                 ; one or more, comma-separated: 05:00, 17:00 = twice a day

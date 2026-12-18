@@ -27,9 +27,10 @@ class MarketManager:
         return str(p.with_name(f"{p.stem}_asset_map{p.suffix or '.csv'}"))
 
     def to_disk(self, path: str) -> None:
-        """saves the prices and the asset map to disk (each file atomically)"""
-        write_csv_atomic(self.prices, path, index=True)
+        """saves the asset map, then the prices, to disk (each file atomically; the prices file, which readers load
+        first, last)"""
         write_csv_atomic(pd.Series(self.asset_map, name="AssetMap"), MarketManager._asset_map_path(path))
+        write_csv_atomic(self.prices, path, index=True)
 
     def load_pregenerated_data(self, path) -> None:
         """loads the pregenerated data from disk"""

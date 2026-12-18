@@ -24,7 +24,8 @@ class RefreshResult:
 
     @property
     def build_failed(self) -> bool:
-        return isinstance(self.build, Exception)
+        """The build failed, or only its prices (data_market.csv) did."""
+        return isinstance(self.build, Exception) or (self.build is not None and self.build.prices_failed)
 
 
 def refresh(settings: Settings) -> RefreshResult:
