@@ -10,6 +10,9 @@ It is the engine behind [AccountReportingWebapp](https://github.com/DeadEntropy/
 pip install git+https://github.com/DeadEntropy/AccountReporting
 ```
 
+Dependencies are listed once, in `setup.py`. Extras: `[feed]` for `bkfeed` (Plaid), `[test]` for the test suite (includes `[feed]`;
+`pip install -e .[test]`, as CI does), `[notebook]` for plotly figures in Jupyter.
+
 ## Configuration
 
 The package is driven by a configuration file which specifies where to load the data from, the expected columns of each institution's export, the mapping files used to categorise transactions, and the market data sources. By default the package looks for the configuration in `config/config.ini` (relative to the working directory).
@@ -82,9 +85,8 @@ Both `DataManager` and `MarketManager` support `to_disk()` / `load_pregenerated_
 | `market` | Market data loading (Yahoo Finance, files, hardcoded, Nutmeg) and FX conversion. |
 | `salary` | Salary tracking across multiple payrolls, including outstanding/carried-over salary. |
 | `projection` | Wealth projection with growth/volatility scenarios and uncertainty bands. |
-| `portfolio` | Portfolio time series and benchmark comparison. |
-| `tax` | UK tax and Nutmeg-specific capital-gain helpers. |
-| `ui` | Legacy plotting API kept for the notebooks (`ui.py`, `ui_old.py`). New code should use `managers`. |
+| `tax` | Nutmeg-specific capital-gain helpers. |
+| `ui` | Legacy plotting API kept for the notebooks (`ui.py`). New code should use `managers`. |
 
 ## Live bank feed (`bkfeed`)
 

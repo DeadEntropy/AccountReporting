@@ -13,7 +13,6 @@ from bkanalysis.market.price import Price
 from bkanalysis.process import process_helper
 from bkanalysis.process.iat_identification import IatIdentification
 from bkanalysis.process.status import LastUpdate
-from bkanalysis.tax import tax
 from bkanalysis.tax import nutmeg
 from bkanalysis.transforms.account_transforms import citi_transform
 from bkanalysis.transforms.account_transforms import mortgage_script_transform
@@ -40,12 +39,6 @@ class TestMarketClosestDate:
     def test_price_just_after_first_date_does_not_raise(self):
         market = Market({"FOO": {dt(2023, 1, 1): Price(100.0, "GBP"), dt(2023, 1, 10): Price(200.0, "GBP")}})
         assert market.get_price_in_currency("FOO", dt(2023, 1, 2), "GBP") == 100.0
-
-
-class TestTaxYearValidation:
-    def test_unsupported_year_raises_value_error(self):
-        with pytest.raises(ValueError, match="Available years"):
-            tax.compute_uk_tax_return(50000, 0.0, tax_year="1999")
 
 
 class TestNutmegPurchases:

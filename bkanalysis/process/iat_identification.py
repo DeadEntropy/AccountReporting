@@ -1,6 +1,7 @@
 # coding=utf8
 import ast
 import configparser
+import numpy as np
 import pandas as pd
 from bkanalysis.config import config_helper as ch
 
@@ -38,41 +39,55 @@ class IatIdentification:
             [col_req in df.columns for col_req in columns_req]
         ), f"columns do not match expectation. Expected: {columns_req} but received: {df.columns}"
 
+        if not df.index.is_unique:  # matches are recorded by label (this used to fail midway, on the first shared label)
+            raise ValueError("map_iat needs a DataFrame whose index labels are unique")
+
         # Ensure Date column is in datetime format
         df["Date"] = pd.to_datetime(df["Date"])
 
         # Create a new column for the offsetting account
         df["FacingAccount"] = None
 
-        # Create a dictionary of candidate matches, keyed by currency and type;
-        # amounts are compared within self.relative_tolerance (0.0 means exact offset)
-        transaction_dict = {}
+        # Unmatched rows waiting for their offset, in the order they came: each row is matched with the first one whose
+        # amount offsets it (within self.relative_tolerance; 0.0 means exactly) and that is less than 7 days away.
+        # With an exact offset, only rows of the opposite amount can match, so the candidates are also kept per amount
+        # and only those are scanned (same first match, without comparing every pair). Any other tolerance, or a
+        # NaN/infinite amount (which compares differently), scans the whole list.
         df_mini = df[df.FullType.isin(self.iat_full_types)]
-        for i, row in df_mini.iterrows():
-            amount = row[iat_value_col]
+        try:
+            by_amount = self.relative_tolerance == 0 and bool(np.isfinite(df_mini[iat_value_col].astype(float)).all())
+        except (TypeError, ValueError):  # amounts that aren't numbers: the full scan, as before
+            by_amount = False
+
+        # A pending row is never matched, so its date and account are those it came with: they are kept with it, and
+        # the matches are written once at the end instead of cell by cell.
+        pending_by_key = {}
+        facing, new_dates = {}, {}
+        columns = (df_mini.index, df_mini[iat_value_col], df_mini["Currency"], df_mini["FullType"], df_mini["Date"],
+                   df_mini["Account"])
+        for i, amount, currency, full_type, date, account in zip(*columns):
             if amount == 0:
                 continue
-            group_key = (row["Currency"], row["FullType"])
-            date = row["Date"]
-
-            matched = False
-            for entry in transaction_dict.get(group_key, []):
-                match_amount, match_index = entry
+            group_key = (currency, full_type)
+            pending = pending_by_key.get((group_key, -amount) if by_amount else group_key, [])
+            for entry in pending:
+                match_amount, j, match_date, match_account = entry
                 if abs(amount + match_amount) > self.relative_tolerance * max(abs(amount), abs(match_amount)):
                     continue
-                if abs((date - df.loc[match_index, "Date"]).days) < 7 and df.loc[match_index, "FacingAccount"] is None:
-                    df.loc[i, "FacingAccount"] = df.loc[match_index, "Account"]
-                    df.loc[match_index, "FacingAccount"] = row["Account"]
+                if abs((date - match_date).days) < 7:
+                    facing[i], facing[j] = match_account, account
                     if adjust_dates:
-                        adjusted_date = max(df.loc[match_index, "Date"], row["Date"])
-                        df.loc[match_index, "Date"] = adjusted_date
-                        df.loc[i, "Date"] = adjusted_date
-                    transaction_dict[group_key].remove(entry)
-                    matched = True
+                        new_dates[i] = new_dates[j] = max(match_date, date)
+                    pending.remove(entry)
                     break
-            if not matched:
-                transaction_dict.setdefault(group_key, []).append((amount, i))
+            else:
+                pending_by_key.setdefault((group_key, amount) if by_amount else group_key, []).append(
+                    (amount, i, date, account))
 
+        if facing:
+            df.loc[list(facing), "FacingAccount"] = list(facing.values())
+        if new_dates:
+            df.loc[list(new_dates), "Date"] = list(new_dates.values())
         return df
 
     def map_iat_fx(self, df):
