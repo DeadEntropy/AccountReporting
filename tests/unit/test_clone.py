@@ -1,6 +1,7 @@
 """Tests for bkanalysis.clone: a DEV copy of a data root, the source only read, wrong targets refused."""
 
 import json
+import locale
 import os
 import shutil
 import stat
@@ -329,3 +330,39 @@ def test_config_paths_reaching_outside_the_clone_are_reported(source, tmp_path):
 
 def test_relative_config_gives_no_warning(source, tmp_path):
     assert clone(source, tmp_path / "dev").warnings == []
+
+
+@pytest.mark.skipif(os.name != "posix", reason="symlinks")
+def test_top_level_folder_linking_outside_the_source_is_refused(source, tmp_path):
+    elsewhere = tmp_path / "elsewhere"
+    (elsewhere / "mapping").mkdir(parents=True)
+    (elsewhere / "mapping" / "MemoMapping.csv").write_text("not for DEV")
+    shutil.rmtree(source / "output")
+    (source / "output").symlink_to(elsewhere)
+    with pytest.raises(CloneError, match="outside the source"):
+        clone(source, tmp_path / "dev")
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["elsewhere", "prod"]
+
+
+def test_lowercase_file_source_is_reported(source, tmp_path):
+    (source / "config" / "config.ini").write_text(
+        "[Market]\nsource_map = {'IVGE': ('file', '/mnt/prod/ivge.csv'), 'URTH': ('YAHOO',)}\n")
+    (warning,) = clone(source, tmp_path / "dev").warnings
+    assert "source_map: /mnt/prod/ivge.csv" in warning
+
+
+def test_unparsable_source_map_is_reported_not_fatal(source, tmp_path):
+    (source / "config" / "config.ini").write_text("[Market]\nsource_map = {'IVGE': ('FILE', \n")
+    (warning,) = clone(source, tmp_path / "dev").warnings
+    assert "couldn't be parsed" in warning
+    assert (tmp_path / "dev" / NOTE).is_file()
+
+
+@pytest.mark.skipif(locale.getpreferredencoding(False).lower().replace("-", "") != "utf8",
+                    reason="needs a UTF-8 default encoding to make the cp1252 file undecodable")
+def test_config_in_another_encoding_is_reported_not_fatal(source, tmp_path):
+    """The check reads config.ini as the pipeline does (default encoding); a decoding failure is a warning."""
+    (source / "config" / "config.ini").write_bytes("[IO]\n# cost in \u00a3\nfolder_lake = input\n".encode("cp1252"))
+    (warning,) = clone(source, tmp_path / "dev").warnings
+    assert "could not be read" in warning
+    assert (tmp_path / "dev" / NOTE).is_file()

@@ -24,6 +24,7 @@ Standard library only: runs on Windows, Linux and in the containers.
 from __future__ import annotations
 
 import argparse
+import ast
 import configparser
 import datetime as dt
 import json
@@ -68,7 +69,10 @@ def clone(source, target, replace: bool = False) -> CloneResult:
         files = size = 0
         for name in FOLDERS:
             if (src / name).is_dir():
-                n, b = _copy_tree(src / name, tmp / name, src, {os.path.realpath(src / name)})
+                real = os.path.realpath(src / name)
+                if not _inside(real, src):
+                    raise CloneError(f"{src / name} is a link to {real}, outside the source: refusing to copy data from there")
+                n, b = _copy_tree(src / name, tmp / name, src, {real})
                 files, size = files + n, size + b
         note = {"source": str(src), "created": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
                 "folders": [name for name in FOLDERS if (src / name).is_dir()], "by": "bkanalysis.clone"}
@@ -187,14 +191,17 @@ def _config_warnings(config_file: Path) -> list[str]:
         return []
     config = configparser.ConfigParser(interpolation=None)
     try:
-        config.read(config_file, encoding="utf-8")
-    except configparser.Error as exc:
+        config.read(config_file)  # the default encoding, as the pipeline's own readers use
+    except (configparser.Error, UnicodeDecodeError) as exc:
         return [f"config.ini could not be read to check its paths: {exc}"]
     found = []
     for section in config.sections():
         for key, value in config[section].items():
             if key.startswith(("path", "folder")) or key == "source_map":
-                for path in _paths_in(key, value):
+                paths, problem = _paths_in(key, value)
+                if problem:
+                    found.append(f"[{section}] {key}: {problem}")
+                for path in paths:
                     if os.path.isabs(path) or ".." in Path(path).parts:
                         found.append(f"[{section}] {key}: {path}")
     if not found:
@@ -203,10 +210,17 @@ def _config_warnings(config_file: Path) -> list[str]:
             + "; ".join(found)]
 
 
-def _paths_in(key: str, value: str) -> list[str]:
-    if key == "source_map":  # FILE sources: ('FILE', r'<path>')
-        return re.findall(r"""['"]FILE['"]\s*,\s*r?['"]([^'"]+)['"]""", value)
-    return [value.strip()]
+def _paths_in(key: str, value: str) -> tuple[list[str], str | None]:
+    """The paths in one config entry, and a problem if it couldn't be checked. `source_map` is parsed as MarketLoader
+    parses it: a dict of instrument -> (source, ...), the source name in any case; FILE sources carry a path."""
+    if key != "source_map":
+        return [value.strip()], None
+    try:
+        sources = ast.literal_eval(value)
+        return [str(v[1]) for v in sources.values()
+                if isinstance(v, (tuple, list)) and len(v) >= 2 and str(v[0]).upper() == "FILE"], None
+    except (ValueError, SyntaxError, TypeError, AttributeError) as exc:
+        return [], f"couldn't be parsed to check its FILE paths ({exc})"
 
 
 def main(argv=None) -> int:
