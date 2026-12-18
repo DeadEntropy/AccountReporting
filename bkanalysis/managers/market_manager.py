@@ -47,7 +47,7 @@ class MarketManager:
 
     def load_asset_map(self, data_manager: DataManager) -> None:
         """returns a map of the assets to their market symbol"""
-        loader = market_loader.MarketLoader()
+        loader = market_loader.MarketLoader(self.config)
         self.asset_map = {
             instr: (loader.get_symbol(instr, "USD") if instr not in loader.source_map.keys() else instr)
             for instr in data_manager.transactions.Asset.dropna().unique()
@@ -100,7 +100,9 @@ class MarketManager:
             inplace=True,
         )
 
-        df_dummy = pd.DataFrame({"Date": pd.date_range(assets[self.ref_currency], datetime.today())})
+        # the reference currency may not be held at all (e.g. only GBP accounts valued in USD)
+        ref_start = assets.get(self.ref_currency, min(assets.values()))
+        df_dummy = pd.DataFrame({"Date": pd.date_range(ref_start, datetime.today())})
         df_dummy["Date"] = df_dummy["Date"].dt.date
         df_dummy["AssetMapped"] = f"{self.ref_currency}{self.ref_currency}=X"
         df_dummy["RefCurrency"] = self.ref_currency

@@ -43,7 +43,6 @@ class Settings:
     data_path: Path
     schedule: Schedule = field(default_factory=Schedule.parse)  # [schedule]; the defaults: 05:00 daily, New York
     build: bool = False  # [bkfeed] build: refresh also rebuilds data_manager.csv (see build.py)
-    ref_currency: str = "USD"  # [bkfeed] ref_currency: the currency the build's data_market.csv prices are in
 
     def enabled_labels(self) -> list[str]:
         return [label for label, conn in self.connections.items() if conn.enabled]
@@ -91,9 +90,6 @@ def load(config_file: str | Path | None = None, environment: str | None = None) 
         build = parser.getboolean("bkfeed", "build", fallback=False)
     except ValueError as exc:
         raise ConfigError(f"[bkfeed] build must be true or false: {exc}") from exc
-    ref_currency = parser.get("bkfeed", "ref_currency", fallback="USD").strip().upper()
-    if not re.fullmatch(r"[A-Z]{3}", ref_currency):
-        raise ConfigError(f"[bkfeed] ref_currency must be a 3-letter currency code, not {ref_currency!r}")
 
     return Settings(
         environment=env,
@@ -103,7 +99,6 @@ def load(config_file: str | Path | None = None, environment: str | None = None) 
         data_path=Path(os.environ.get("DATA_PATH", "/data")),
         schedule=schedule,
         build=build,
-        ref_currency=ref_currency,
     )
 
 

@@ -163,10 +163,12 @@ files and writes the outputs under the fetch lock (an older build never replaces
 first and `data_manager.csv` last, each atomically: a failed build leaves `data_manager.csv` as it was, unless only
 syncing its folder to disk failed after it was replaced (the failure line says so). A statement file that fails to
 load stops the build (the notebook only prints it and goes on). Then, still under the lock, it rebuilds the prices
-the dashboard values the dataset with: `MarketManager(<[bkfeed] ref_currency>).load_prices` (daily, up to today, from
+the dashboard values the dataset with: `MarketManager("USD").load_prices` (the dashboard's reference currency; the download caches cleared first, as
+`serve` runs build after build in one process) (daily, up to today, from
 Yahoo Finance) -> `data_market.csv` + `data_market_asset_map.csv`, the map first and the prices last, each atomically.
 A failure there keeps the previous price files and doesn't undo the dataset: the line reads `ok build: …; prices
-FAILED: … (data_market.csv is unchanged)` and counts as a failed build (exit 1, logged as an error). The build
+FAILED: … (data_market.csv is unchanged)` (or, if only syncing it to disk failed, that the new file may be in
+place) and counts as a failed build (exit 1, logged as an error). The build
 therefore needs network access (Yahoo Finance; also for `[Market] instr_to_preload`).
 
 Out of scope: transforming data (that's `bkanalysis`), webhooks, any web server or open port, money movement.
@@ -370,7 +372,6 @@ Settings: `config/bkconfig.ini` (no secrets, no paths; `*.ini` is gitignored), k
 [bkfeed]
 environment = production            ; sandbox | production
 build       = false                 ; true: refresh rebuilds data_manager.csv and data_market.csv after fetching
-ref_currency = USD                  ; currency of data_market.csv's prices: the dashboard's reference currency
 
 [schedule]                          ; every setting optional; these are the defaults
 times       = 05:00                 ; one or more, comma-separated: 05:00, 17:00 = twice a day

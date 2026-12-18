@@ -31,6 +31,7 @@ from bkfeed.config import Settings
 OUTPUT_FILE = "data_manager.csv"
 UNMAPPED_FILE = "unmapped_memos.csv"
 PRICES_FILE = "data_market.csv"  # + its side-car data_market_asset_map.csv (MarketManager.to_disk)
+REF_CURRENCY = "USD"  # the prices' currency: the dashboard's reference currency (REF_CURRENCY in its app.py)
 UNMAPPED_COLUMNS = ["MemoSimple", "MemoMapped", "Reason", "Currency", "Count", "Amount"]
 
 
@@ -40,6 +41,10 @@ class BuildError(RuntimeError):
 
 class DatasetNotSyncedError(BuildError):
     """data_manager.csv was replaced (readers see the new one), but its folder couldn't be synced to disk after."""
+
+
+class PricesNotSyncedError(BuildError):
+    """data_market.csv was replaced (readers see the new one), but its folder couldn't be synced to disk after."""
 
 
 @dataclass(frozen=True)
@@ -57,7 +62,8 @@ class BuildResult:
     unmapped_memos: int
     output: Path
     unmapped_file: Path
-    prices: PricesResult | Exception | None = None  # an Exception: the prices failed, data_market.csv is unchanged
+    prices: PricesResult | Exception | None = None  # an Exception: the prices failed (data_market.csv is unchanged,
+    # except PricesNotSyncedError)
 
     @property
     def prices_failed(self) -> bool:
@@ -104,9 +110,10 @@ def build(settings: Settings, bk_config: configparser.ConfigParser | None = None
       data_manager.csv as it was (the list may then already be the new build's), except a failure to sync the folder
       after data_manager.csv was replaced: DatasetNotSyncedError.
     - The prices come after data_manager.csv: daily prices up to today (Yahoo Finance, so the network is needed) for
-      the dataset's assets, in [bkfeed] ref_currency. Without them the dashboard can't value anything after the last
+      the dataset's assets, in REF_CURRENCY. Without them the dashboard can't value anything after the last
       date of the previous data_market.csv. A failure there (the network, a provider) keeps the previous price files
-      and doesn't undo the dataset, which is complete without them."""
+      and doesn't undo the dataset, which is complete without them. The download caches are cleared first: in
+      `serve` the process lives on between builds, and the caches never expire."""
     import pandas as pd
 
     from bkanalysis.file_io import ReplacedNotSyncedError, write_csv_atomic
@@ -146,15 +153,21 @@ def build(settings: Settings, bk_config: configparser.ConfigParser | None = None
 
 def _build_prices(settings: Settings, bk_config: configparser.ConfigParser, dm) -> PricesResult | Exception:
     """data_market.csv for the dataset just written; the exception instead if anything fails."""
+    from bkanalysis.file_io import ReplacedNotSyncedError
     from bkanalysis.managers.market_manager import MarketManager
+    from bkanalysis.market import market_prices
 
     output = settings.data_path / PRICES_FILE
     try:
-        mm = MarketManager(settings.ref_currency, bk_config)
+        market_prices.clear_caches()
+        mm = MarketManager(REF_CURRENCY, bk_config)
         mm.load_prices(dm)
         if mm.prices is None or mm.prices.empty:
             raise BuildError("no prices loaded")
         mm.to_disk(str(output))
+    except ReplacedNotSyncedError as exc:
+        # the asset map is written first: this is either it (prices unchanged) or the prices (replaced); say the worst
+        return PricesNotSyncedError(f"{PRICES_FILE} may have been replaced, but {exc}")
     except Exception as exc:  # noqa: BLE001 -- the prices are optional; reported, not raised
         return exc
     dates = mm.prices.index.get_level_values("Date")
@@ -177,7 +190,10 @@ def describe(result: BuildResult | Exception) -> str:
     if result.unmapped_transactions:
         line += (f"; {result.unmapped_transactions} transaction(s) on {result.unmapped_memos} memo(s) need mapping "
                  f"(listed in {result.unmapped_file.name})")
-    if result.prices_failed:
+    if isinstance(result.prices, PricesNotSyncedError):
+        line += (f"; prices FAILED: {describe_error(result.prices)} (the new {PRICES_FILE} may be in place but not "
+                 f"on disk yet)")
+    elif result.prices_failed:
         line += f"; prices FAILED: {describe_error(result.prices)} ({PRICES_FILE} is unchanged)"
     elif result.prices is not None:
         line += f"; prices for {result.prices.assets} asset(s) to {result.prices.last_date} -> {result.prices.output.name}"

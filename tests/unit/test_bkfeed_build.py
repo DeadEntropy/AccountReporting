@@ -120,11 +120,11 @@ class TestBuild:
         assert (settings.data_path / "data_manager.csv").read_text() == "previous\n"
         assert "(data_manager.csv is unchanged)" in build.describe(failure.value)
 
-    def test_rebuilds_the_prices_for_the_dataset_in_the_reference_currency(self, settings, lake_config):
-        result = build.build(_with(settings, ref_currency="GBP"), lake_config)
-        assert PRICE_CALLS == [("GBP", 4)]
+    def test_rebuilds_the_prices_for_the_dataset_in_usd(self, settings, lake_config):
+        result = build.build(settings, lake_config)
+        assert PRICE_CALLS == [("USD", 4)]
         assert (result.prices.assets, result.prices.last_date) == (1, dt.date(2026, 11, 5))
-        mm = MarketManager("GBP")
+        mm = MarketManager("USD")
         mm.load_pregenerated_data(str(settings.data_path / "data_market.csv"))  # what the dashboard reads
         assert len(mm.prices) == 5 and mm.asset_map
         assert build.describe(result).endswith("; prices for 1 asset(s) to 2026-11-05 -> data_market.csv")
@@ -145,6 +145,28 @@ class TestBuild:
         assert "(data_market.csv is unchanged)" in line
         assert cli._print_build(result) == 1 and "prices FAILED" in capsys.readouterr().err
         assert refresh.RefreshResult(fetches=[], build=result).build_failed
+
+    def test_every_build_downloads_fresh_prices(self, settings, lake_config, monkeypatch):
+        from bkanalysis.market import market_prices
+
+        seen = []
+        monkeypatch.setattr(MarketManager, "load_prices", lambda self, dm: (
+            seen.append(dict(market_prices.mem_cache_history)), fake_load_prices(self, dm)))
+        market_prices.mem_cache_history["VTI 10y"] = "yesterday's download"  # what serve's last build left
+        build.build(settings, lake_config)
+        assert seen == [{}]
+
+    def test_a_failed_price_sync_says_the_new_prices_may_be_in_place(self, settings, lake_config, monkeypatch):
+        from bkanalysis.file_io import ReplacedNotSyncedError
+
+        def replaced_not_synced(self, path):
+            raise ReplacedNotSyncedError("syncing the folder failed")
+
+        monkeypatch.setattr(MarketManager, "to_disk", replaced_not_synced)
+        result = build.build(settings, lake_config)
+        assert isinstance(result.prices, build.PricesNotSyncedError) and result.prices_failed
+        line = build.describe(result)
+        assert "the new data_market.csv may be in place but not on disk yet" in line and "is unchanged" not in line
 
     def test_no_prices_at_all_is_a_price_failure(self, settings, lake_config, monkeypatch):
         monkeypatch.setattr(MarketManager, "load_prices", lambda self, dm: None)
@@ -228,12 +250,6 @@ class TestSetting:
     def test_invalid(self, tmp_path):
         with pytest.raises(bkconfig.ConfigError, match="build must be true or false"):
             self.load(tmp_path, "[bkfeed]\nbuild = sometimes\n")
-
-    def test_reference_currency(self, tmp_path):
-        assert self.load(tmp_path, "[bkfeed]\n").ref_currency == "USD"
-        assert self.load(tmp_path, "[bkfeed]\nref_currency = gbp\n").ref_currency == "GBP"
-        with pytest.raises(bkconfig.ConfigError, match="3-letter currency code"):
-            self.load(tmp_path, "[bkfeed]\nref_currency = dollars\n")
 
 
 FETCHES = [("bank-a", RuntimeError("bank down"))]
