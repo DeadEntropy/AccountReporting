@@ -9,7 +9,8 @@ temporary file next to the target, then renames it over the target in one step.
 from __future__ import annotations
 
 import os
-import tempfile
+import secrets
+import stat
 from pathlib import Path
 
 
@@ -26,15 +27,15 @@ def write_csv_atomic(data, path, **to_csv_kwargs) -> None:
     """
     target = Path(os.path.realpath(path))
     folder = target.parent
-    fd, tmp_name = tempfile.mkstemp(dir=folder, prefix=f".{target.name}.", suffix=".tmp")
-    tmp = Path(tmp_name)
+    tmp = folder / f".{target.name}.{secrets.token_hex(6)}.tmp"
     try:
+        # "x": a new file (never an existing one), with the permissions the system gives any new file.
         # newline="": to_csv writes its own line endings (pandas' advice when it is given an open file).
-        with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
+        with open(tmp, "x", encoding="utf-8", newline="") as f:
             data.to_csv(f, **to_csv_kwargs)
             f.flush()
             os.fsync(f.fileno())
-        os.chmod(tmp, _mode_for(target))
+        _copy_permissions(target, tmp)
         os.replace(tmp, target)
     except BaseException:
         tmp.unlink(missing_ok=True)
@@ -42,15 +43,14 @@ def write_csv_atomic(data, path, **to_csv_kwargs) -> None:
     _fsync_dir(folder)
 
 
-def _mode_for(target: Path) -> int:
-    """The permissions to give the replacement: the existing file's, else those of a new file (0o666 minus umask).
-    mkstemp creates the temporary file readable by its owner only, which the replacement must not keep."""
+def _copy_permissions(target: Path, tmp: Path) -> None:
+    """Give the replacement the permissions of the file it replaces. A new target keeps the usual permissions the
+    temporary file was created with."""
     try:
-        return target.stat().st_mode & 0o7777
+        mode = stat.S_IMODE(target.stat().st_mode)
     except FileNotFoundError:
-        umask = os.umask(0)
-        os.umask(umask)
-        return 0o666 & ~umask
+        return
+    os.chmod(tmp, mode)
 
 
 def _fsync_dir(folder: Path) -> None:
