@@ -2,6 +2,7 @@
 import pandas as pd
 import configparser
 from bkanalysis.config import config_helper as ch
+from bkanalysis.file_io import write_csv_atomic
 
 
 class LastUpdate:
@@ -24,4 +25,4 @@ class LastUpdate:
 
     def last_update_save(self):
         df_input = pd.read_csv(ch.resolve(self.config["IO"]["path_aggregated"]))
-        self.last_update(df_input).to_csv(ch.resolve(self.config["IO"]["path_last_updated"]))
+        write_csv_atomic(self.last_update(df_input), ch.resolve(self.config["IO"]["path_last_updated"]))

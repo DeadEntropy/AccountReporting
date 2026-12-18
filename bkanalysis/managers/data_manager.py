@@ -3,6 +3,7 @@ import configparser
 import pandas as pd
 
 from bkanalysis.config import config_helper
+from bkanalysis.file_io import write_csv_atomic
 from bkanalysis.process import process
 from bkanalysis.transforms import master_transform
 from bkanalysis.transforms.plaid import merge_plaid
@@ -53,8 +54,8 @@ class DataManager:
         return self.transactions.groupby("Asset").Date.min().to_dict()
 
     def to_disk(self, path: str) -> None:
-        """saves the transactions to disk"""
-        self.transactions.to_csv(path, index=False)
+        """saves the transactions to disk (atomically: a reader never sees a half-written file)"""
+        write_csv_atomic(self.transactions, path, index=False)
 
     def load_pregenerated_data(self, path) -> None:
         """loads the pregenerated data from disk"""
