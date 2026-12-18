@@ -32,7 +32,7 @@ folder_lake = input/statements
 path_map = input/mapping/MemoMapping.csv
 ```
 
-Absolute paths are used as written, and without `BK_DATA_ROOT` nothing changes (relative paths are relative to the working directory). This covers the `[IO]` and `[Mapping]` paths (after joining their `folder_root`, if any), `[Nutmeg] path_activity`, the `FILE` sources of `[Market] source_map` and `[Plaid] folder`.
+Absolute paths are used as written, and without `BK_DATA_ROOT` nothing changes (relative paths are relative to the working directory). This covers `[IO] folder_lake` and the `[Mapping]` paths (after joining their section's `folder_root`, if any), the other `[IO]` paths (`path_aggregated`, `path_processed`, `path_last_updated`, which don't use `folder_root`), `[Nutmeg] path_activity`, the `FILE` sources of `[Market] source_map` and `[Plaid] folder`.
 
 A data root holds `input/`, `config/` and `output/`. To make a disposable copy for development or tests:
 
@@ -41,6 +41,8 @@ python -m bkanalysis.clone <data root> <new folder>      # then run with BK_DATA
 ```
 
 It copies those three folders and nothing else, only reads the source, and refuses a target that overlaps the source or isn't empty (`--replace` replaces an earlier clone, never another folder).
+
+The copy is only isolated from the source if the cloned `config.ini` uses relative paths that stay inside the root (no absolute paths, no `..`): the tool warns about any that don't. It also refuses links inside the source that point outside it or loop back, and reports, without touching, folders left by an interrupted run (`.<name>.old-…`, `.<name>.partial-…`).
 
 ## How the pipeline works
 

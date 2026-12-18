@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import stat
 
 import pytest
@@ -159,8 +160,8 @@ def _during_copy(monkeypatch, action):
     real = clone_module._copy_tree
     done = []
 
-    def copy_and_act(src, dst):
-        result = real(src, dst)
+    def copy_and_act(*args):
+        result = real(*args)
         if not done:
             done.append(True)
             action()
@@ -209,3 +210,122 @@ def test_failed_replacement_puts_the_earlier_clone_back(source, tmp_path, monkey
         clone(source, dev, replace=True)
     assert (dev / "output" / "work.csv").read_text() == "keep"
     assert sorted(p.name for p in tmp_path.iterdir()) == ["dev", "prod"]
+
+
+def _after_final_check(monkeypatch, action):
+    """Run `action` right after the check inside _publish passes (the last moment before publishing)."""
+    real = clone_module._check
+    calls = []
+
+    def check_then_act(*args):
+        real(*args)
+        calls.append(True)
+        if len(calls) == 2:  # the first call is before copying, the second in _publish
+            action()
+
+    monkeypatch.setattr(clone_module, "_check", check_then_act)
+
+
+def test_target_filled_after_the_final_check_is_not_deleted(source, tmp_path, monkeypatch):
+    dev = tmp_path / "dev"
+    dev.mkdir()
+    _after_final_check(monkeypatch, lambda: (dev / "theirs.txt").write_text("keep"))
+    with pytest.raises(CloneError, match="isn't empty"):
+        clone(source, dev)
+    assert (dev / "theirs.txt").read_text() == "keep"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["dev", "prod"]
+
+
+def test_replace_checks_the_folder_it_actually_moved(source, tmp_path, monkeypatch):
+    """A clone swapped for a non-clone after the final check is moved back untouched, not deleted."""
+    dev = tmp_path / "dev"
+    clone(source, dev)
+
+    def swap():
+        shutil.rmtree(dev)
+        dev.mkdir()
+        (dev / "theirs.txt").write_text("keep")
+
+    _after_final_check(monkeypatch, swap)
+    with pytest.raises(CloneError, match="isn't a clone"):
+        clone(source, dev, replace=True)
+    assert sorted(p.name for p in dev.iterdir()) == ["theirs.txt"]
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["dev", "prod"]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="symlinks")
+def test_link_inside_the_source_is_followed(source, tmp_path):
+    (source / "input" / "statements" / "alias.csv").symlink_to(source / "input" / "statements" / "Chase.csv")
+    clone(source, tmp_path / "dev")
+    copied = tmp_path / "dev" / "input" / "statements" / "alias.csv"
+    assert not copied.is_symlink() and copied.read_text() == "a,b\n1,2\n"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="symlinks")
+def test_link_outside_the_source_is_refused(source, tmp_path):
+    secret = tmp_path / "elsewhere.txt"
+    secret.write_text("not for DEV")
+    (source / "input" / "statements" / "x.csv").symlink_to(secret)
+    with pytest.raises(CloneError, match="outside the source"):
+        clone(source, tmp_path / "dev")
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["elsewhere.txt", "prod"]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="symlinks")
+def test_link_to_the_target_is_refused_and_the_source_unchanged(source, tmp_path):
+    """A link inside the source pointing at the clone being replaced can't make the replacement alter the source."""
+    dev = tmp_path / "dev"
+    clone(source, dev)
+    (source / "input" / "linked").symlink_to(dev / "input")
+    before = sorted(str(p) for p in source.rglob("*"))
+    with pytest.raises(CloneError, match="outside the source"):
+        clone(source, dev, replace=True)
+    assert sorted(str(p) for p in source.rglob("*")) == before
+    assert (dev / NOTE).is_file()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="symlinks")
+def test_folder_link_loop_is_refused(source, tmp_path):
+    (source / "input" / "a").symlink_to(source / "input")
+    with pytest.raises(CloneError, match="links back"):
+        clone(source, tmp_path / "dev")
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["prod"]
+
+
+def test_leftovers_of_an_interrupted_run_are_reported_not_touched(source, tmp_path):
+    old = tmp_path / ".dev.old-1a2b3c4d"
+    old.mkdir()
+    (old / "data.csv").write_text("only copy")
+    result = clone(source, tmp_path / "dev")
+    assert any(str(old) in w for w in result.warnings)
+    assert (old / "data.csv").read_text() == "only copy"
+
+
+def test_a_failed_delete_of_the_earlier_clone_is_reported(source, tmp_path, monkeypatch, capsys):
+    clone(source, tmp_path / "dev")
+    real_rmtree = clone_module.shutil.rmtree
+
+    def keep_old(path, *args, **kwargs):
+        if ".old-" not in os.path.basename(path):
+            real_rmtree(path, *args, **kwargs)
+
+    monkeypatch.setattr(clone_module.shutil, "rmtree", keep_old)
+    assert main([str(source), str(tmp_path / "dev"), "--replace"]) == 0
+    err = capsys.readouterr().err
+    assert "could not be fully deleted" in err and ".dev.old-" in err
+
+
+def test_config_paths_reaching_outside_the_clone_are_reported(source, tmp_path):
+    (source / "config" / "config.ini").write_text(
+        "[IO]\nfolder_lake = input/statements\npath_aggregated = ../shared/agg.csv\n"
+        "[Mapping]\npath_map = /mnt/prod/input/mapping/MemoMapping.csv\n"
+        "[Market]\nsource_map = {'IVGE': ('FILE', r'/mnt/prod/ivge.csv'), 'X': ('FILE', 'input/x.csv')}\n")
+    (warning,) = clone(source, tmp_path / "dev").warnings
+    assert "path_aggregated: ../shared/agg.csv" in warning
+    assert "path_map: /mnt/prod/input/mapping/MemoMapping.csv" in warning
+    assert "source_map: /mnt/prod/ivge.csv" in warning
+    assert "input/statements" not in warning and "input/x.csv" not in warning
+
+
+def test_relative_config_gives_no_warning(source, tmp_path):
+    assert clone(source, tmp_path / "dev").warnings == []
