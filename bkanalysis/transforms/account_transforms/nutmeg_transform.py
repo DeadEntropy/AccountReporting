@@ -38,7 +38,7 @@ def load(path_in, config, *args):
         f'Was expecting [{", ".join(expected_columns)}] but file columns ' f'are [{", ".join(df.columns)}]. (Nutmeg)'
     )
 
-    path_in_activity = config["path_activity"]
+    path_in_activity = ch.resolve(config["path_activity"])
     df = df.rename({"Amount (£)": "Amount"}, axis=1)
     activity = pd.read_csv(path_in_activity, parse_dates=["Date"], date_format="%d-%b-%y").rename(
         {"Share Price (£)": "Share Price", "Total Value (£)": "Total Value"}, axis=1

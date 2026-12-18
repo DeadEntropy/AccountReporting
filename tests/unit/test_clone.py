@@ -1,0 +1,153 @@
+"""Tests for bkanalysis.clone: a DEV copy of a data root, the source only read, wrong targets refused."""
+
+import json
+import os
+import stat
+
+import pytest
+
+from bkanalysis import clone as clone_module
+from bkanalysis.clone import NOTE, CloneError, clone, main
+
+
+@pytest.fixture
+def source(tmp_path):
+    """A small data root, plus things a clone must not take."""
+    root = tmp_path / "prod"
+    (root / "input" / "statements" / "ubs-pension").mkdir(parents=True)
+    (root / "input" / "statements" / "Chase.csv").write_text("a,b\n1,2\n")
+    (root / "input" / "statements" / "ubs-pension" / "IVGE.csv").write_text("x\n")
+    (root / "input" / "statements" / ".Chase.csv.1234.tmp").write_text("half")
+    (root / "input" / "mapping").mkdir()
+    (root / "input" / "mapping" / "MemoMapping.csv").write_text("m\n")
+    (root / "config").mkdir()
+    (root / "config" / "config.ini").write_text("[IO]\nfolder_lake = input/statements\n")
+    (root / "output").mkdir()
+    (root / "output" / "data_manager.csv").write_text("Date\n")
+    (root / "Tmp").mkdir()
+    (root / "Tmp" / "junk.csv").write_text("junk")
+    (root / "notes.txt").write_text("not part of a clone")
+    return root
+
+
+def tree(root):
+    return sorted(str(p.relative_to(root)) for p in root.rglob("*") if p.is_file())
+
+
+def test_copies_input_config_output_only(source, tmp_path):
+    result = clone(source, tmp_path / "dev")
+    dev = tmp_path / "dev"
+    assert tree(dev) == sorted([
+        NOTE, "config/config.ini", "input/mapping/MemoMapping.csv", "input/statements/Chase.csv",
+        "input/statements/ubs-pension/IVGE.csv", "output/data_manager.csv"])
+    assert (dev / "input" / "statements" / "Chase.csv").read_text() == "a,b\n1,2\n"
+    assert result.files == 5 and not result.replaced
+    note = json.loads((dev / NOTE).read_text())
+    assert note["source"] == str(source.resolve()) and note["folders"] == ["input", "config", "output"]
+
+
+def test_source_is_untouched(source, tmp_path):
+    before = {p: p.read_bytes() for p in source.rglob("*") if p.is_file()}
+    clone(source, tmp_path / "dev")
+    assert {p: p.read_bytes() for p in source.rglob("*") if p.is_file()} == before
+
+
+def test_no_partial_folder_left(source, tmp_path):
+    clone(source, tmp_path / "dev")
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["dev", "prod"]
+
+
+def test_output_is_optional(source, tmp_path):
+    for f in (source / "output").iterdir():
+        f.unlink()
+    (source / "output").rmdir()
+    clone(source, tmp_path / "dev")
+    assert json.loads((tmp_path / "dev" / NOTE).read_text())["folders"] == ["input", "config"]
+
+
+def test_keeps_modification_times(source, tmp_path):
+    f = source / "input" / "statements" / "Chase.csv"
+    os.utime(f, (1_600_000_000, 1_600_000_000))
+    clone(source, tmp_path / "dev")
+    assert (tmp_path / "dev" / "input" / "statements" / "Chase.csv").stat().st_mtime == 1_600_000_000
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX permissions")
+def test_read_only_source_gives_a_writable_clone(source, tmp_path):
+    f = source / "input" / "mapping" / "MemoMapping.csv"
+    os.chmod(f, 0o444)
+    clone(source, tmp_path / "dev")
+    assert stat.S_IMODE((tmp_path / "dev" / "input" / "mapping" / "MemoMapping.csv").stat().st_mode) & stat.S_IWUSR
+
+
+def test_existing_empty_folder_is_fine(source, tmp_path):
+    (tmp_path / "dev").mkdir()
+    result = clone(source, tmp_path / "dev")
+    assert not result.replaced and (tmp_path / "dev" / NOTE).is_file()
+
+
+def test_not_a_data_root(tmp_path):
+    (tmp_path / "src" / "input").mkdir(parents=True)
+    with pytest.raises(CloneError, match="no config/"):
+        clone(tmp_path / "src", tmp_path / "dev")
+
+
+@pytest.mark.parametrize("target", ["prod", "prod/input/dev", "."])
+def test_overlap_refused(source, tmp_path, target):
+    with pytest.raises(CloneError, match="overlap"):
+        clone(source, tmp_path / target)
+
+
+def test_missing_parent_refused(source, tmp_path):
+    with pytest.raises(CloneError, match="doesn't exist"):
+        clone(source, tmp_path / "nope" / "dev")
+
+
+def test_non_empty_target_refused_without_replace(source, tmp_path):
+    (tmp_path / "dev").mkdir()
+    (tmp_path / "dev" / "mine.txt").write_text("keep")
+    with pytest.raises(CloneError, match="--replace"):
+        clone(source, tmp_path / "dev")
+    assert (tmp_path / "dev" / "mine.txt").read_text() == "keep"
+
+
+def test_replace_refuses_a_folder_that_is_not_a_clone(source, tmp_path):
+    (tmp_path / "dev").mkdir()
+    (tmp_path / "dev" / "mine.txt").write_text("keep")
+    with pytest.raises(CloneError, match="isn't a clone"):
+        clone(source, tmp_path / "dev", replace=True)
+    assert (tmp_path / "dev" / "mine.txt").read_text() == "keep"
+
+
+def test_replace_an_earlier_clone(source, tmp_path):
+    clone(source, tmp_path / "dev")
+    (tmp_path / "dev" / "output" / "scratch.csv").write_text("dev work")
+    (source / "input" / "statements" / "New.csv").write_text("n\n")
+    result = clone(source, tmp_path / "dev", replace=True)
+    assert result.replaced
+    assert (tmp_path / "dev" / "input" / "statements" / "New.csv").is_file()
+    assert not (tmp_path / "dev" / "output" / "scratch.csv").exists()
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["dev", "prod"]
+
+
+def test_failure_leaves_the_target_untouched(source, tmp_path, monkeypatch):
+    clone(source, tmp_path / "dev")
+    (tmp_path / "dev" / "output" / "scratch.csv").write_text("dev work")
+
+    def broken(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(clone_module.shutil, "copyfile", broken)
+    with pytest.raises(OSError, match="disk full"):
+        clone(source, tmp_path / "dev", replace=True)
+    assert (tmp_path / "dev" / "output" / "scratch.csv").read_text() == "dev work"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["dev", "prod"]
+
+
+def test_command_line(source, tmp_path, capsys):
+    assert main([str(source), str(tmp_path / "dev")]) == 0
+    assert "created" in capsys.readouterr().out
+    assert main([str(source), str(tmp_path / "dev")]) == 1
+    assert "--replace" in capsys.readouterr().err
+    assert main([str(source), str(tmp_path / "dev"), "--replace"]) == 0
+    assert "replaced" in capsys.readouterr().out
