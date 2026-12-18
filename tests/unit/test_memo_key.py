@@ -28,8 +28,17 @@ transactions = shared.transactions
         ("PAYROLL CO PAYROLL PPD ID: 1133873456", "PAYROLL CO PAYROLL"),
         ("STORE ONLINE PMT 612162240262000 WEB ID: CITICTP", "STORE ONLINE PMT"),
         ("AIRLINE 2797668982018", "AIRLINE"),
-        ("CARD E-PAYMENT 4807 WEB ID: 3510020270", "CARD E-PAYMENT 4807"),  # last 4 digits stay
-        ("THE HARDWARE STORE #6322", "THE HARDWARE STORE 6322"),  # short store number stays
+        ("CARD E-PAYMENT 4807 WEB ID: 3510020270", "CARD E-PAYMENT"),  # numbers on their own go, card endings too
+        ("THE HARDWARE STORE #6322", "THE HARDWARE STORE"),
+        ("GROCER 1469 WESTON FL", "GROCER WESTON FL"),
+        ("COFFEE STORE 09695", "COFFEE STORE"),
+        ("RIDES 1 RIDE 09-29", "RIDES RIDE"),  # date and count
+        ("INTEREST SWEEP PROGRAM AS OF 01/05/24 (MMPUPG)", "INTEREST SWEEP PROGRAM AS OF (MMPUPG)"),
+        ("TAXI TRIP 866-576-1039 CA", "TAXI TRIP CA"),
+        ("MARKET O 25-11728-88275 SAN JOSE CA", "MARKET O SAN JOSE CA"),
+        ("BOOKS &AMP; MORE 2592", "BOOKS & MORE"),
+        ("7-ELEVEN 34854", "7-ELEVEN"),  # a number inside a name stays
+        ("A1 CLEANERS", "A1 CLEANERS"),
         ("WESTFIELD MALL", "WESTFIELD MALL"),  # "ST-" only at a word start
         ("AMAZON PRIMEMN09U", "AMAZON PRIME"),  # reference glued onto the name: the name stays
         ("AMAZON PRIME", "AMAZON PRIME"),
