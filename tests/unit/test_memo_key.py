@@ -31,6 +31,12 @@ transactions = shared.transactions
         ("CARD E-PAYMENT 4807 WEB ID: 3510020270", "CARD E-PAYMENT 4807"),  # last 4 digits stay
         ("THE HARDWARE STORE #6322", "THE HARDWARE STORE 6322"),  # short store number stays
         ("WESTFIELD MALL", "WESTFIELD MALL"),  # "ST-" only at a word start
+        ("AMAZON PRIMEMN09U", "AMAZON PRIME"),  # reference glued onto the name: the name stays
+        ("AMAZON PRIME", "AMAZON PRIME"),
+        ("AMAZON PRIMEMW8TM LUXEMBOURG", "AMAZON PRIME LUXEMBOURG"),
+        ("AMAZON PRIME VIDEO", "AMAZON PRIME VIDEO"),
+        ("AMAZON GROCEO98DD5MQ3", "AMAZON GROCE"),
+        ("AMAZON TIPSDF0NY7FE3", "AMAZON TIPS"),
         ("000001", ""),
         ("", ""),
         (None, ""),

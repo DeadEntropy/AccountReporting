@@ -95,8 +95,11 @@ def get_missing_type(memo, mapping_a, mapping_b):
 # to the same payee shares one key. Removed: any "ATM WITHDRAWAL ..." detail (machine number, date, time), ACH
 # originator IDs ("WEB ID: 1800948598", "PPD ID: ..."), Stripe-style "ST-..." codes, and every word of 6 or more
 # characters that contains a digit (Zelle references "JPM99D5VCA72", payment, ticket and booking numbers). Short
-# numbers (a card's last 4 digits, a store number) stay.
+# numbers (a card's last 4 digits, a store number) stay. Amazon glues its reference onto the service's name
+# ("AMAZON PRIMEMN09U", "AMAZON GROCEO98DD5MQ3"): the name is kept ("AMAZON PRIME"), so that Prime stays apart from
+# plain Amazon purchases.
 _KEY_ATM = re.compile(r"^ATM WITHDRAWAL\b.*")
+_KEY_AMAZON_GLUED = re.compile(r"\bAMAZON (PRIME|GROCE|TIPS)\w*")
 _KEY_REFERENCES = re.compile(r"\b(?:WEB|PPD|CCD) ID: ?\S+|\bST-\w+|\b(?=\w*\d)\w{6,}\b")
 
 
@@ -105,6 +108,7 @@ def memo_key(memo):
     if not isinstance(memo, str):
         return ""
     key = _KEY_ATM.sub("ATM WITHDRAWAL", memo.strip().upper())
+    key = _KEY_AMAZON_GLUED.sub(r"AMAZON \1", key)
     key = _KEY_REFERENCES.sub(" ", key)
     key = re.sub(r"[#:]", " ", key)
     return re.sub(" +", " ", key).strip()
