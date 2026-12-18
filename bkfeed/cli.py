@@ -50,8 +50,33 @@ def _cmd_refresh(settings: config.Settings, args: argparse.Namespace, command_pr
     if not settings.enabled_labels():
         print("No enabled connection in bkconfig.ini.", file=sys.stderr)
         return 2
-    print(f"bkfeed refresh ({settings.environment}) -> {settings.plaid_path}")
-    return _print_fetches(refresh.refresh(settings).fetches)
+    print(f"bkfeed refresh ({settings.environment}) -> {settings.plaid_path}"
+          + ("" if settings.build else " (build off: [bkfeed] build)"))
+    result = refresh.refresh(settings)
+    status = _print_fetches(result.fetches)
+    if result.build is not None:
+        status = max(status, _print_build(result.build))
+    return status
+
+
+def _print_build(result) -> int:
+    """The build's one line (a failure on stderr); 1 if it failed."""
+    from bkfeed import build
+
+    failed = isinstance(result, Exception)
+    print(f"  {build.describe(result)}", file=sys.stderr if failed else sys.stdout)
+    return 1 if failed else 0
+
+
+def _cmd_build(settings: config.Settings, args: argparse.Namespace, command_prefix: str) -> int:
+    from bkfeed import build
+
+    print(f"bkfeed build ({settings.environment}) -> {settings.data_path}")
+    try:
+        result = build.build(settings)
+    except Exception as exc:  # noqa: BLE001 -- one clean line, like the refresh
+        result = exc
+    return _print_build(result)
 
 
 def _exit_on_sigterm(signum, frame) -> None:
@@ -146,8 +171,8 @@ def _cmd_reauth(settings: config.Settings, args: argparse.Namespace, command_pre
     return 0
 
 
-COMMANDS = {"fetch": _cmd_fetch, "refresh": _cmd_refresh, "serve": _cmd_serve, "status": _cmd_status,
-            "reauth": _cmd_reauth}
+COMMANDS = {"fetch": _cmd_fetch, "refresh": _cmd_refresh, "build": _cmd_build, "serve": _cmd_serve,
+            "status": _cmd_status, "reauth": _cmd_reauth}
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -161,7 +186,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_fetch = sub.add_parser("fetch", help="pull new transactions and store the raw responses")
     p_fetch.add_argument("labels", nargs="*", help="connections to fetch (default: every enabled connection)")
 
-    sub.add_parser("refresh", help="bring the data up to date now: fetch every enabled connection")
+    sub.add_parser("refresh", help="bring the data up to date now: fetch every enabled connection, then build if "
+                                   "[bkfeed] build = true")
+    sub.add_parser("build", help="rebuild data_manager.csv from the statements and the raw Plaid files (no fetch)")
     sub.add_parser(
         "serve", help="refresh at the times in [schedule], forever (the container's main command)"
     )
@@ -201,22 +228,24 @@ def _requested_command(argv: list[str] | None) -> str | None:
 
 
 def setup_logging(timestamps: bool = False) -> None:
-    """Where bkfeed's diagnostics go (progress, retries, warnings from the library modules): stderr, from INFO.
-    Command results are printed to stdout by the commands themselves. `timestamps` (serve, whose output is the
-    container's log): each line starts with the UTC time and the level. Idempotent; a second call switches format."""
-    logger = logging.getLogger("bkfeed")
-    handler = next((h for h in logger.handlers if getattr(h, "_bkfeed", False)), None)
-    if handler is None:
-        handler = logging.StreamHandler(sys.stderr)
-        handler._bkfeed = True
-        logger.addHandler(handler)
+    """Where bkfeed's diagnostics go (progress, retries, warnings from the library modules): stderr, from INFO; and
+    bkanalysis' (the build), from WARNING. Command results are printed to stdout by the commands themselves.
+    `timestamps` (serve, whose output is the container's log): each line starts with the UTC time and the level.
+    Idempotent; a second call switches format."""
     if timestamps:
         formatter = logging.Formatter("%(asctime)sZ %(levelname)s %(message)s", datefmt="%Y-%m-%d %H:%M:%S")
         formatter.converter = time.gmtime
     else:
         formatter = logging.Formatter("  %(message)s")
-    handler.setFormatter(formatter)
-    logger.setLevel(logging.INFO)
+    for name, level in (("bkfeed", logging.INFO), ("bkanalysis", logging.WARNING)):
+        logger = logging.getLogger(name)
+        handler = next((h for h in logger.handlers if getattr(h, "_bkfeed", False)), None)
+        if handler is None:
+            handler = logging.StreamHandler(sys.stderr)
+            handler._bkfeed = True
+            logger.addHandler(handler)
+        handler.setFormatter(formatter)
+        logger.setLevel(level)
 
 
 def main(argv: list[str] | None = None) -> int:

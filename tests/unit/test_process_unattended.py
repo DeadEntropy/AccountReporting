@@ -151,12 +151,20 @@ class TestUnattended:
         df = pr.process(transactions(["Coffee Shop 12", "TESCO STORES"]))
         assert pr.unmapped_report(df).empty
 
-    def test_log_unmapped(self, config, no_keyboard, caplog):
+    def test_log_unmapped_logs_counts_only(self, config, no_keyboard, caplog):
         pr, df = run_unattended(config)
         with caplog.at_level(logging.WARNING, logger=process_module.__name__):
-            pr.log_unmapped(df)
+            report = pr.log_unmapped(df)
         assert "3 transaction(s) on 2 memo(s) need mapping" in caplog.text
-        assert "BATH & BODY WORKS" in caplog.text
+        assert "BATH" not in caplog.text and "-20" not in caplog.text  # no memo text or amount in the log
+        assert set(report.MemoSimple) == {"BATH & BODY WORKS", "NEW SHOP"}  # the list goes back to the caller
+
+    def test_log_unmapped_silent_when_everything_maps(self, config, no_keyboard, caplog):
+        pr = Process(config, interactive=False)
+        df = pr.process(transactions(["Coffee Shop 12"]))
+        with caplog.at_level(logging.WARNING, logger=process_module.__name__):
+            assert pr.log_unmapped(df).empty
+        assert caplog.text == ""
 
 
 class TestInteractiveUnchanged:

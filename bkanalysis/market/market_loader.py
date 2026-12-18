@@ -9,6 +9,8 @@ from bkanalysis.market import market_prices as mp
 from bkanalysis.market.price import Price
 from bkanalysis.config.config_helper import parse_list
 
+logger = logging.getLogger(__name__)
+
 
 class SOURCE(Enum):
     YAHOO = 1
@@ -44,13 +46,13 @@ class MarketLoader:
 
     def load(self, instruments, ref_currency: str, period: str | dict):
         # Get the symbols from the list of instruments
-        logging.info(f"Getting Symbols ({len(instruments)})")
+        logger.info(f"Getting Symbols ({len(instruments)})")
         symbols = [
             (instr, (self.get_symbol(instr, ref_currency)) if instr not in self.source_map.keys() else instr) for instr in instruments
         ]
 
         # Get the additional currencies
-        logging.info(f"Getting Additional Currencies ({len(symbols)})")
+        logger.info(f"Getting Additional Currencies ({len(symbols)})")
         currencies_from_yahoo = list(set([self.get_currency(symbol) for _, symbol in symbols if symbol not in self.source_map.keys()]))
         if isinstance(period, dict):
             for c in currencies_from_yahoo:
@@ -61,34 +63,34 @@ class MarketLoader:
         )
 
         # Get the time series
-        logging.info("Getting Times Series of Mkt Data")
+        logger.info("Getting Times Series of Mkt Data")
         values = {
             symbol: self.get_history(symbol, period[instr] if isinstance(period, dict) else period)
             for instr, symbol in symbols
             if symbol is not None
         }
 
-        logging.info("Done Loading all Mkt Data")
+        logger.info("Done Loading all Mkt Data")
         return values
 
     # return a Dictionary of date:Price
     def get_history(self, symbol: str, period: str):
         if symbol in self.source_map:
             if self.source_map[symbol][0] == SOURCE.YAHOO:
-                logging.info(f"Getting {period} of data for {symbol} from {SOURCE.YAHOO}")
+                logger.info(f"Getting {period} of data for {symbol} from {SOURCE.YAHOO}")
                 return self.get_history_from_yahoo(symbol, period)
             elif self.source_map[symbol][0] == SOURCE.FILE:
-                logging.info(f"Getting {period} of data for {symbol} from {SOURCE.FILE}")
+                logger.info(f"Getting {period} of data for {symbol} from {SOURCE.FILE}")
                 if len(self.source_map[symbol]) != 2:
                     raise Exception("source is FILE but not path was passed in.")
                 return self.get_history_from_file(ch.resolve(self.source_map[symbol][1]))
             elif self.source_map[symbol][0] == SOURCE.HARDCODED:
-                logging.info(f"Getting {period} of data for {symbol} from {SOURCE.HARDCODED}")
+                logger.info(f"Getting {period} of data for {symbol} from {SOURCE.HARDCODED}")
                 if len(self.source_map[symbol]) != 3:
                     raise Exception("source is HARDCODED but not VALUE was passed in.")
                 return self.get_history_from_hardcoded(self.source_map[symbol][1], self.source_map[symbol][2])
             elif self.source_map[symbol][0] == SOURCE.NUTMEG:
-                logging.info(f"Getting {period} of data for {symbol} from {SOURCE.NUTMEG}")
+                logger.info(f"Getting {period} of data for {symbol} from {SOURCE.NUTMEG}")
                 if len(self.source_map[symbol]) != 1:
                     raise Exception("source is NUTMEG but too many arguments were passed in.")
                 return self.get_history_from_nutmeg(self.nutmeg_path, symbol)
@@ -96,7 +98,7 @@ class MarketLoader:
                 raise Exception(f"{self.source_map[symbol][0]} source is not supported.")
 
         if self.source_default == SOURCE.YAHOO:
-            logging.info(f"Getting {period} of data for {symbol} from {SOURCE.YAHOO}")
+            logger.info(f"Getting {period} of data for {symbol} from {SOURCE.YAHOO}")
             hist = self.get_history_from_yahoo(symbol, period)
             if len(hist) == 0:
                 raise Exception(
@@ -110,7 +112,7 @@ class MarketLoader:
 
     @staticmethod
     def get_history_from_hardcoded(values: dict, currency: str):
-        logging.debug(f"Getting History from HARDCODED.")
+        logger.debug(f"Getting History from HARDCODED.")
         return {datetime.strptime(date, MarketLoader._FILE_DATE_FORMAT): Price(close, currency) for (date, close) in values.items()}
 
     @staticmethod
@@ -127,7 +129,7 @@ class MarketLoader:
 
     @staticmethod
     def get_history_from_file(path: str):
-        logging.debug(f"Getting History from FILE from {path}")
+        logger.debug(f"Getting History from FILE from {path}")
         df = pd.read_csv(path)
         if len(df) == 0:
             raise ValueError(f"Market history file is empty: '{path}'.")
@@ -143,7 +145,7 @@ class MarketLoader:
 
     @staticmethod
     def get_history_from_yahoo(symbol: str, period: str):
-        logging.debug(f"Getting History from YAHOO for {symbol} {period}")
+        logger.debug(f"Getting History from YAHOO for {symbol} {period}")
         currency = MarketLoader.get_currency(symbol)
         return {date: Price(close, currency) for (date, close) in mp.get_history(symbol, period).Close.items()}
 
