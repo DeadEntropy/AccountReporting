@@ -183,6 +183,7 @@ def test_my_feature(self, config):
 ---
 
 ## Test Execution Summary
+Historical snapshot from the end of Phase 2; some of these test files have since been removed with their modules.
 ```
 Total Tests: 387 passed, 1 skipped (81 new Phase 2 tests)
 Execution Time: 3.43 seconds
@@ -291,7 +292,6 @@ Continue testing remaining **27/31 account transforms** (currently 4 done):
 
 ### Alternative: Fill Coverage Gaps in Phase 2
 - market_prices.py: 47.88% → target 65%+ (cache/ISIN functions)
-- portfolio.py: 59.77% → target 75%+ 
 - process.py: 46.15% → target 65%+
 - Estimated: 50+ additional tests
 
