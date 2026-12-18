@@ -153,22 +153,33 @@ def build(settings: Settings, bk_config: configparser.ConfigParser | None = None
 
 def _build_prices(settings: Settings, bk_config: configparser.ConfigParser, dm) -> PricesResult | Exception:
     """data_market.csv for the dataset just written; the exception instead if anything fails."""
-    from bkanalysis.file_io import ReplacedNotSyncedError
+    import pandas as pd
+
+    from bkanalysis.file_io import ReplacedNotSyncedError, write_csv_atomic
     from bkanalysis.managers.market_manager import MarketManager
     from bkanalysis.market import market_prices
 
     output = settings.data_path / PRICES_FILE
+    map_file = Path(MarketManager._asset_map_path(str(output)))
+    previous_map = None
     try:
         market_prices.clear_caches()
         mm = MarketManager(REF_CURRENCY, bk_config)
         mm.load_prices(dm)
         if mm.prices is None or mm.prices.empty:
             raise BuildError("no prices loaded")
-        mm.to_disk(str(output))
+        if map_file.exists():  # to put back if the prices can't follow it (they must stay one pair)
+            previous_map = pd.read_csv(map_file, index_col=0, dtype=str, keep_default_na=False)
+        mm.to_disk(str(output))  # the asset map, then the prices
     except ReplacedNotSyncedError as exc:
         # the asset map is written first: this is either it (prices unchanged) or the prices (replaced); say the worst
         return PricesNotSyncedError(f"{PRICES_FILE} may have been replaced, but {exc}")
     except Exception as exc:  # noqa: BLE001 -- the prices are optional; reported, not raised
+        if previous_map is not None:
+            try:
+                write_csv_atomic(previous_map, str(map_file), index=True)
+            except Exception as restore_exc:  # noqa: BLE001
+                return BuildError(f"{exc}; and restoring the previous {map_file.name} failed: {restore_exc}")
         return exc
     dates = mm.prices.index.get_level_values("Date")
     return PricesResult(

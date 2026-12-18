@@ -168,6 +168,26 @@ class TestBuild:
         line = build.describe(result)
         assert "the new data_market.csv may be in place but not on disk yet" in line and "is unchanged" not in line
 
+    def test_a_failed_prices_write_puts_the_previous_asset_map_back(self, settings, lake_config, monkeypatch):
+        build.build(settings, lake_config)
+        files = ("data_market.csv", "data_market_asset_map.csv")
+        before = {f: (settings.data_path / f).read_bytes() for f in files}
+        from bkanalysis.managers import market_manager
+
+        real_write = market_manager.write_csv_atomic
+
+        def prices_disk_full(data, path, **kwargs):
+            if path.endswith("data_market.csv"):
+                raise OSError("disk full")
+            return real_write(data, path, **kwargs)
+
+        monkeypatch.setattr(market_manager, "write_csv_atomic", prices_disk_full)
+        monkeypatch.setattr(MarketManager, "load_prices", lambda self, dm: (
+            fake_load_prices(self, dm), self.asset_map.update({"NEW": "NEW.X"})))  # a changed map
+        result = build.build(settings, lake_config)
+        assert result.prices_failed and "(data_market.csv is unchanged)" in build.describe(result)
+        assert {f: (settings.data_path / f).read_bytes() for f in files} == before
+
     def test_no_prices_at_all_is_a_price_failure(self, settings, lake_config, monkeypatch):
         monkeypatch.setattr(MarketManager, "load_prices", lambda self, dm: None)
         result = build.build(settings, lake_config)
