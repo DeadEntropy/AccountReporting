@@ -152,3 +152,60 @@ def test_command_line(source, tmp_path, capsys):
     assert "--replace" in capsys.readouterr().err
     assert main([str(source), str(tmp_path / "dev"), "--replace"]) == 0
     assert "replaced" in capsys.readouterr().out
+
+
+def _during_copy(monkeypatch, action):
+    """Run `action` once, while the clone is copying (after the first check, before publishing)."""
+    real = clone_module._copy_tree
+    done = []
+
+    def copy_and_act(src, dst):
+        result = real(src, dst)
+        if not done:
+            done.append(True)
+            action()
+        return result
+
+    monkeypatch.setattr(clone_module, "_copy_tree", copy_and_act)
+
+
+def test_target_filled_during_the_copy_is_left_alone(source, tmp_path, monkeypatch):
+    dev = tmp_path / "dev"
+    dev.mkdir()
+
+    def fill():
+        (dev / "theirs.txt").write_text("keep")
+
+    _during_copy(monkeypatch, fill)
+    with pytest.raises(CloneError, match="isn't empty"):
+        clone(source, dev)
+    assert sorted(p.name for p in dev.iterdir()) == ["theirs.txt"]
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["dev", "prod"]
+
+
+def test_replace_refused_if_the_target_stops_being_a_clone_during_the_copy(source, tmp_path, monkeypatch):
+    dev = tmp_path / "dev"
+    clone(source, dev)
+    (dev / "output" / "work.csv").write_text("keep")
+    _during_copy(monkeypatch, lambda: (dev / NOTE).unlink())
+    with pytest.raises(CloneError, match="isn't a clone"):
+        clone(source, dev, replace=True)
+    assert (dev / "output" / "work.csv").read_text() == "keep"
+
+
+def test_failed_replacement_puts_the_earlier_clone_back(source, tmp_path, monkeypatch):
+    dev = tmp_path / "dev"
+    clone(source, dev)
+    (dev / "output" / "work.csv").write_text("keep")
+    real_rename = clone_module.Path.rename
+
+    def rename(self, target):
+        if ".partial-" in self.name:  # publishing the new copy
+            raise OSError("rename failed")
+        return real_rename(self, target)
+
+    monkeypatch.setattr(clone_module.Path, "rename", rename)
+    with pytest.raises(OSError, match="rename failed"):
+        clone(source, dev, replace=True)
+    assert (dev / "output" / "work.csv").read_text() == "keep"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["dev", "prod"]

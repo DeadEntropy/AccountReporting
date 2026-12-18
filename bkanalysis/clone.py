@@ -63,20 +63,37 @@ def clone(source, target, replace: bool = False) -> CloneResult:
         note = {"source": str(src), "created": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
                 "folders": [name for name in FOLDERS if (src / name).is_dir()], "by": "bkanalysis.clone"}
         (tmp / NOTE).write_text(json.dumps(note, indent=2) + "\n", encoding="utf-8")
-        replaced = dst.exists() and any(dst.iterdir())
-        if dst.exists() and not replaced:
-            dst.rmdir()  # an empty folder: just take its place
-        if replaced:
-            old = dst.parent / f".{dst.name}.old-{uuid.uuid4().hex[:8]}"
-            dst.rename(old)
-            tmp.rename(dst)
-            shutil.rmtree(old)
-        else:
-            tmp.rename(dst)
+        replaced = _publish(tmp, src, dst, replace)
     except BaseException:
         shutil.rmtree(tmp, ignore_errors=True)
         raise
     return CloneResult(target=dst, files=files, bytes=size, replaced=replaced)
+
+
+def _publish(tmp: Path, src: Path, dst: Path, replace: bool) -> bool:
+    """Put the complete copy `tmp` in place at `dst`; True if it replaced an earlier clone.
+
+    The target is checked again here, not only before copying: if it changed meanwhile (filled by someone else, its
+    clone note removed), the rules still hold. An earlier clone is moved aside, not deleted, until the new copy is in
+    place, and moved back if that fails, so a failed replacement keeps the earlier clone."""
+    _check(src, dst, replace)
+    if not dst.exists():
+        tmp.rename(dst)
+        return False
+    if not any(dst.iterdir()):
+        dst.rmdir()  # an empty folder: just take its place
+        tmp.rename(dst)
+        return False
+    # Only an earlier clone gets here (_check: --replace given and the target has its CLONE.json).
+    old = dst.parent / f".{dst.name}.old-{uuid.uuid4().hex[:8]}"
+    dst.rename(old)  # NOSONAR: the target is the user's argument by design, and was just checked to be a clone
+    try:
+        tmp.rename(dst)
+    except BaseException:
+        old.rename(dst)
+        raise
+    shutil.rmtree(old, ignore_errors=True)  # NOSONAR: `old` is the earlier clone this function moved aside
+    return True
 
 
 def _check(src: Path, dst: Path, replace: bool) -> None:
