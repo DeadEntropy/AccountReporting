@@ -24,17 +24,29 @@ def write_csv_atomic(data, path, **to_csv_kwargs) -> None:
     - The file is written exactly as `data.to_csv(path, **to_csv_kwargs)` would: the temporary file's name ends with
       the target's name, so pandas infers the same compression (`.gz`, `.zip`...) from it.
     - The new file keeps the old one's permissions and group where the system allows it (a new file gets the usual
-      ones), so a process that could read the old file can read the new one.
+      ones), so a process that could read the old file can read the new one, and one that couldn't never can, not
+      even while it is being written.
     - A symlink is followed: its target is replaced, as a plain `to_csv` would write through it.
     """
     target = Path(os.path.realpath(path))
     folder = target.parent
     tmp = folder / f".{secrets.token_hex(6)}{TMP_MARKER}{target.name}"
     try:
+        existing = target.stat()
+    except FileNotFoundError:
+        existing = None
+    try:
+        if existing is not None:
+            # Replacing a file: the temporary one is created empty, owner-only and with the target's group BEFORE any
+            # data is written (pandas then writes into it, keeping those), so a file others can't read is never
+            # readable by them, even briefly. Its permissions are copied once the data is on disk.
+            _create_owner_only(tmp)
+            _set_group(tmp, existing.st_gid)
         data.to_csv(tmp, **to_csv_kwargs)
         with open(tmp, "rb+") as f:  # to_csv has closed it: force its content to disk before it replaces the target
             os.fsync(f.fileno())
-        _copy_owner_group_and_permissions(target, tmp)
+        if existing is not None:
+            os.chmod(tmp, stat.S_IMODE(existing.st_mode))
         os.replace(tmp, target)
     except BaseException:
         tmp.unlink(missing_ok=True)
@@ -42,20 +54,21 @@ def write_csv_atomic(data, path, **to_csv_kwargs) -> None:
     _fsync_dir(folder)
 
 
-def _copy_owner_group_and_permissions(target: Path, tmp: Path) -> None:
-    """Give the replacement the group and permissions of the file it replaces (a new target keeps the usual ones the
-    temporary file was created with). The group can only be set to one the writer belongs to; otherwise it stays the
-    writer's, as it would for any new file."""
-    try:
-        st = target.stat()
-    except FileNotFoundError:
+def _create_owner_only(tmp: Path) -> None:
+    """Create the empty file `tmp`, readable and writable by its owner only (never an existing file or a symlink)."""
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    os.close(fd)
+
+
+def _set_group(tmp: Path, gid: int) -> None:
+    """Give `tmp` the group `gid` where the system allows it: only a group the writer belongs to; otherwise the file
+    keeps the writer's group, as any new file would."""
+    if not hasattr(os, "chown") or tmp.stat().st_gid == gid:
         return
-    if hasattr(os, "chown") and st.st_gid != tmp.stat().st_gid:
-        try:
-            os.chown(tmp, -1, st.st_gid)
-        except OSError:
-            pass
-    os.chmod(tmp, stat.S_IMODE(st.st_mode))
+    try:
+        os.chown(tmp, -1, gid)
+    except OSError:
+        pass
 
 
 def _fsync_dir(folder: Path) -> None:

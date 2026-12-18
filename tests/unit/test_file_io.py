@@ -163,3 +163,41 @@ def test_a_group_the_writer_cannot_set_is_left_as_is(tmp_path, monkeypatch):
     monkeypatch.setattr(file_io.os, "chown", refuse)
     write_csv_atomic(DF, target, index=False)
     assert pd.read_csv(target).equals(DF)
+
+
+class _ModeSpy:
+    """Writes DF, recording the permissions of the file pandas writes into at that moment."""
+
+    def __init__(self):
+        self.modes = []
+
+    def to_csv(self, path, **kwargs):
+        if os.path.exists(path):
+            self.modes.append(stat.S_IMODE(os.stat(path).st_mode))
+        else:
+            self.modes.append(None)  # pandas creates it
+        DF.to_csv(path, **kwargs)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX permissions")
+@pytest.mark.parametrize("mode", [0o600, 0o640, 0o664])
+def test_replacement_is_owner_only_while_being_written(tmp_path, mode):
+    """Replacing a file others can't read never exposes the data, even while the new file is being written."""
+    old_umask = os.umask(0o022)
+    try:
+        target = tmp_path / "out.csv"
+        target.write_text("old\n")
+        os.chmod(target, mode)
+        spy = _ModeSpy()
+        write_csv_atomic(spy, target, index=False)
+    finally:
+        os.umask(old_umask)
+    assert spy.modes == [0o600]
+    assert stat.S_IMODE(target.stat().st_mode) == mode
+    assert pd.read_csv(target).equals(DF)
+
+
+def test_new_target_is_written_by_pandas_as_usual(tmp_path):
+    spy = _ModeSpy()
+    write_csv_atomic(spy, tmp_path / "out.csv", index=False)
+    assert spy.modes == [None]
