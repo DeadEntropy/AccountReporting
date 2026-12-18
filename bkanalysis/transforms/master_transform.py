@@ -52,7 +52,11 @@ USE_LEGACY_LOADER = False
 class Loader:
     GRANULAR_NUTMEG = True
 
-    def __init__(self, config=None, include_market=True, ref_currency="GBP"):
+    def __init__(self, config=None, include_market=True, ref_currency="GBP", strict=False):
+        """`strict`: a statement file that fails to load, or a lake with no file at all, raises (after trying every
+        file, naming each failure) instead of being skipped with a printed message; for unattended builds, where
+        a dataset missing a file's history must not replace the previous one."""
+        self.strict = strict
         if config is None:
             self.config = configparser.ConfigParser()
             if len(self.config.read(ch.config_source())) != 1:
@@ -80,7 +84,7 @@ class Loader:
     def load_multi_thread(self, files):
         with ThreadPoolExecutor() as executor:
             futures = {executor.submit(self.load_internal, file): file for file in files}
-            results = []
+            results, failures = [], []
             for future in as_completed(futures):
                 file = futures[future]
                 try:
@@ -89,6 +93,9 @@ class Loader:
                     results.append(df)
                 except Exception as exc:
                     print(f"{file} generated an exception: {exc}")
+                    failures.append(f"{os.path.basename(file)}: {type(exc).__name__}: {exc}")
+        if failures and self.strict:
+            raise ValueError(f"{len(failures)} statement file(s) failed to load: " + "; ".join(sorted(failures)))
         return pd.concat(results, ignore_index=True)
 
     def load_internal(self, file, ref_currency="GBP"):
@@ -216,6 +223,8 @@ class Loader:
         # [IO] folder_lake, joined to [IO] folder_root if set, then to the data root if relative
         files = self.get_files(ch.get_path(self.config["IO"], "folder_lake"), include_xls=include_xls, include_json=include_json)
         if len(files) == 0:
+            if self.strict:
+                raise FileNotFoundError(f"no statement file in {ch.get_path(self.config['IO'], 'folder_lake')}")
             return
         if USE_LEGACY_LOADER:
             df_list = [self.load_old(f) for f in files]

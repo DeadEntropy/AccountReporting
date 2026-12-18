@@ -114,13 +114,27 @@ class TestBuild:
             build.build(_with(settings, data_path=missing), lake_config)
         assert not missing.exists()
 
-    def test_a_failed_build_leaves_the_previous_output(self, settings, lake_config, tmp_path):
+    def test_a_statement_that_fails_to_load_stops_the_build(self, settings, lake_config, tmp_path):
+        """Left out, its history would silently disappear from the dataset: the previous dataset is kept instead."""
         (settings.data_path / "data_manager.csv").write_text("previous\n")
         (tmp_path / "Lake" / "broken.csv").write_text("not,a,statement\n1,2,3\n", encoding="utf-8")
-        lake_config["Plaid"]["folder"] = str(tmp_path / "plaid" / "production" / "missing")
-        with pytest.raises(build.BuildError):
+        with pytest.raises(ValueError, match="1 statement file\\(s\\) failed to load: broken.csv"):
             build.build(settings, lake_config)
+        assert outputs(settings) == ["data_manager.csv"]
         assert (settings.data_path / "data_manager.csv").read_text() == "previous\n"
+
+    def test_a_failed_folder_sync_after_replacing_the_dataset_says_so(self, settings, lake_config, monkeypatch):
+        from bkanalysis.file_io import ReplacedNotSyncedError
+        from bkanalysis.managers.data_manager import DataManager
+
+        def replaced_not_synced(dm, path):
+            raise ReplacedNotSyncedError(5, "the file was replaced, but its folder couldn't be synced to disk", "/data")
+
+        monkeypatch.setattr(DataManager, "to_disk", replaced_not_synced)
+        with pytest.raises(build.DatasetNotSyncedError) as failure:
+            build.build(settings, lake_config)
+        line = build.describe(failure.value)
+        assert "may not be on disk yet" in line and "is unchanged" not in line
 
 
 class TestBkanalysisConfig:

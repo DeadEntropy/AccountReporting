@@ -1,17 +1,21 @@
 """The build: bank statements + raw Plaid files -> `data_manager.csv`, unattended.
 
-Runs `bkanalysis` in its non-interactive mode: no keyboard prompt, no mapping file written, no network, no Plaid call
-(it reads the raw files `fetch` wrote). `refresh` runs it after the fetch when `[bkfeed] build = true`; `bkfeed build`
+Runs `bkanalysis` in its non-interactive mode: no keyboard prompt, no mapping file written, no Plaid call (it reads
+the raw files `fetch` wrote), and a statement file that fails to load stops it (instead of being left out). With
+`[Market] instr_to_preload` set, loading the statements queries Yahoo Finance first, so the build needs network
+access then. `refresh` runs it after the fetch when `[bkfeed] build = true`; `bkfeed build`
 runs it alone.
 
 - bkanalysis reads its own config (`config.ini`, found like any bkanalysis run: `BK_DATA_ROOT/config/config.ini` when
   the data root is set). Its `[Plaid] folder` must be the folder `fetch` writes for this environment
   (`PLAID_PATH/<environment>`): otherwise the build refuses, so sandbox data can never become the real dataset and a
   wrong path fails loudly instead of building from another folder.
-- The fetch lock is held while the raw files are read: a manual `fetch` can't add a folder halfway through.
-- Written to `DATA_PATH`, each atomically (a reader never sees half a file; a failed build leaves the old ones):
-  `data_manager.csv`, and `unmapped_memos.csv`, the memos that still need mapping (rewritten every build, empty when
-  there are none, so it is never stale). The log gets counts only.
+- The fetch lock is held from reading the raw files to the last write: a `fetch` can't add a folder halfway through,
+  and an older build can't replace a newer one's output.
+- Written to `DATA_PATH`, each atomically (a reader never sees half a file), but not together: `unmapped_memos.csv`
+  first, the memos that still need mapping (rewritten every build, empty when there are none, so it is never stale),
+  then `data_manager.csv`. A failure leaves `data_manager.csv` as it was, except one while syncing its folder to disk
+  after it was replaced (`DatasetNotSyncedError`). The log gets counts only.
 """
 
 from __future__ import annotations
@@ -31,6 +35,10 @@ UNMAPPED_COLUMNS = ["MemoSimple", "MemoMapped", "Reason", "Currency", "Count", "
 
 class BuildError(RuntimeError):
     pass
+
+
+class DatasetNotSyncedError(BuildError):
+    """data_manager.csv was replaced (readers see the new one), but its folder couldn't be synced to disk after."""
 
 
 @dataclass(frozen=True)
@@ -79,10 +87,11 @@ def build(settings: Settings, bk_config: configparser.ConfigParser | None = None
     - The fetch lock is held from reading the raw files to the last write, so an older build can't replace the output
       of a newer one (a fetch arriving meanwhile is refused; the scheduler retries it).
     - unmapped_memos.csv is written first and data_manager.csv last, each atomically: a failure at any point leaves
-      data_manager.csv as it was (the list may then already be the new build's)."""
+      data_manager.csv as it was (the list may then already be the new build's), except a failure to sync the folder
+      after data_manager.csv was replaced: DatasetNotSyncedError."""
     import pandas as pd
 
-    from bkanalysis.file_io import write_csv_atomic
+    from bkanalysis.file_io import ReplacedNotSyncedError, write_csv_atomic
     from bkanalysis.managers.data_manager import DataManager
 
     if bk_config is None:
@@ -99,7 +108,10 @@ def build(settings: Settings, bk_config: configparser.ConfigParser | None = None
         dm.load_data_from_disk()
         unmapped = dm.unmapped if dm.unmapped is not None else pd.DataFrame(columns=UNMAPPED_COLUMNS)
         write_csv_atomic(unmapped, str(unmapped_file), index=False)
-        dm.to_disk(str(output))
+        try:
+            dm.to_disk(str(output))
+        except ReplacedNotSyncedError as exc:
+            raise DatasetNotSyncedError(f"{OUTPUT_FILE} was replaced, but {exc}") from exc
 
     dates = dm.transactions["Date"]
     return BuildResult(
@@ -116,6 +128,8 @@ def describe(result: BuildResult | Exception) -> str:
     """One line for the build's outcome, as `build`, `refresh` and `serve` print it."""
     from bkfeed.plaid_utils import describe_error
 
+    if isinstance(result, DatasetNotSyncedError):
+        return f"FAILED build: {describe_error(result)} (the new {OUTPUT_FILE} is in place but may not be on disk yet)"
     if isinstance(result, Exception):
         return f"FAILED build: {describe_error(result)} ({OUTPUT_FILE} is unchanged)"
     line = f"ok build: {result.rows} rows to {result.last_date} -> {result.output}"

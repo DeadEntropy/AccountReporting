@@ -159,7 +159,10 @@ written, a memo with no mapping keeps its cleaned text with an empty Type. Those
 mapped in the next interactive run. Before building it checks that the `bkanalysis` config reads the Plaid folder of
 the environment bkfeed fetches (`[Plaid] folder` = `$PLAID_PATH/<env>`) and that `DATA_PATH` exists; it reads the raw
 files and writes the outputs under the fetch lock (an older build never replaces a newer one), `unmapped_memos.csv`
-first and `data_manager.csv` last, each atomically: a failed build leaves `data_manager.csv` as it was.
+first and `data_manager.csv` last, each atomically: a failed build leaves `data_manager.csv` as it was, unless only
+syncing its folder to disk failed after it was replaced (the failure line says so). A statement file that fails to
+load stops the build (the notebook only prints it and goes on). With `[Market] instr_to_preload` set, the build
+queries Yahoo Finance, so it needs network access.
 
 Out of scope: transforming data (that's `bkanalysis`), webhooks, any web server or open port, money movement.
 

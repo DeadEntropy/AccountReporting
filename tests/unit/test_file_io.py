@@ -11,7 +11,7 @@ import pandas as pd
 import pytest
 
 from bkanalysis import file_io
-from bkanalysis.file_io import TMP_MARKER, write_csv_atomic
+from bkanalysis.file_io import TMP_MARKER, ReplacedNotSyncedError, write_csv_atomic
 
 DF = pd.DataFrame({"Date": ["2026-01-02", "2026-01-03"], "Amount": [1.5, -2.0], "Memo": ["CAFÉ", "SHOP, INC"]})
 
@@ -325,6 +325,6 @@ def test_folder_sync_not_supported_is_ignored(tmp_path, monkeypatch):
 @pytest.mark.skipif(os.name != "posix", reason="folder fsync")
 def test_folder_sync_storage_error_is_raised_saying_the_file_was_replaced(tmp_path, monkeypatch):
     monkeypatch.setattr(os, "fsync", _failing_dir_fsync(errno.EIO))
-    with pytest.raises(OSError, match="was replaced"):
+    with pytest.raises(ReplacedNotSyncedError, match="was replaced"):  # an OSError
         write_csv_atomic(DF, tmp_path / "out.csv", index=False)
     assert pd.read_csv(tmp_path / "out.csv").equals(DF)

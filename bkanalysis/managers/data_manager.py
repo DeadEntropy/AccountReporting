@@ -114,7 +114,7 @@ class DataManager:
     def _load_raw_data_from_disk(self) -> pd.DataFrame:
         """returns the transaction data from file: the statements, plus the Plaid source when the config has a
         [Plaid] section (only what came after each account's last statement row, see merge_plaid)"""
-        mt = master_transform.Loader(self.config)
+        mt = master_transform.Loader(self.config, strict=not self.interactive)  # unattended: a failed file stops it
         statements = mt.load_all(self.include_xls, self.include_json)
         if "Plaid" not in self.config:
             return statements
