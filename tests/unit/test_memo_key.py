@@ -144,3 +144,19 @@ class TestInteractive:
         pr = Process(config)
         pr.process(transactions(["ZELLE PAYMENT TO SAM JPM99NEWREF8", "ZELLE PAYMENT TO SAM JPM99NEWREF9"]))
         assert len(prompts) >= 2  # never answered by key, not even after the first answer
+
+
+def test_amazon_maps_by_key_and_prime_stays_apart(config, mapping_dir, no_keyboard):  # noqa: F811 -- fixtures
+    """no hardcoded Amazon rule: new references map through the rows that already exist, Prime apart from purchases"""
+    add_memo_rows(
+        mapping_dir,
+        [
+            ("AMZN MKTP US2K3AB1CD0", "TESCO"),
+            ("AMZN MKTP US7Q9ZZ8XY1", "TESCO"),
+            ("AMAZON PRIMEMN09U", "COFFEE"),
+            ("AMAZON PRIMEBB38I1E81", "COFFEE"),
+        ],
+    )
+    pr = Process(config, interactive=False)
+    df = pr.process(transactions(["AMZN Mktp US*4R5TT6YY7", "AMAZON PRIMEZZ12AB34C"]))
+    assert list(df.MemoMapped) == ["TESCO", "COFFEE"]

@@ -316,17 +316,6 @@ class Process:
         return df_out
 
     @staticmethod
-    def _clean_amazon_memo(s: str) -> str:
-        if isinstance(s, str):
-            if "AMZN MKTP" in s.upper():
-                return "AMAZON"
-            if "AMAZON MKTPL" in s.upper():
-                return "AMAZON"
-            if "AMAZON.COM" in s.upper():
-                return "AMAZON"
-        return s
-
-    @staticmethod
     def _clean_withdrawal_memo(s: str) -> str:
         """Chase books each cash withdrawal as "WITHDRAWAL MM/DD", so every one is a new memo
         string and would otherwise need its own MemoMapping row. Normalise to ATM, which already
@@ -343,7 +332,7 @@ class Process:
     def __clean_memo(s):
         if isinstance(s, str):
             cleaned = re.sub(" +", " ", s.split(" ON ")[0]).replace("*", "").replace(",", "").strip()
-            return Process._clean_withdrawal_memo(Process._clean_amazon_memo(cleaned))
+            return Process._clean_withdrawal_memo(cleaned)
         return s
 
     def extend(self, df, ignore_overrides=True):

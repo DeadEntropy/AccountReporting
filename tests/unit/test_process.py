@@ -403,25 +403,18 @@ class TestProcessExtend:
         """Test extend creates MemoSimple column from memo cleaning."""
         # Test the memo cleaning logic directly
         test_memos = [
-            'AMZN MKTP AMAZONCOMUK',
             'SHOP * STORE',
             'SHOP ON 01/01/2023'
         ]
-        
+
         cleaned = [Process._Process__clean_memo(m) for m in test_memos]
-        
-        assert 'AMAZON' in str(cleaned[0])  
-        assert '*' not in str(cleaned[1])
+
+        assert '*' not in str(cleaned[0])
+        assert cleaned[1] == 'SHOP'
 
 
 class TestProcessCleanMemo:
     """Tests for memo cleaning functionality."""
-
-    def test_clean_memo_amazon_variations(self):
-        """Test _clean_amazon_memo handles various Amazon formats."""
-        assert Process._clean_amazon_memo('AMZN MKTP AMAZONCOMUK') == 'AMAZON'
-        assert Process._clean_amazon_memo('AMAZON MKTPL LONDON') == 'AMAZON'
-        assert Process._clean_amazon_memo('AMAZON.COM SEATTLE') == 'AMAZON'
 
     def test_clean_memo_withdrawal_variations(self):
         """Test _clean_withdrawal_memo normalises Chase dated cash withdrawals to ATM."""
