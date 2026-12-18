@@ -227,13 +227,11 @@ class TestDataManagerOrder:
 
             def log_unmapped(self, df):
                 seen["logged"] = True
-                return "report"
 
         monkeypatch.setattr(process_module, "Process", FakeProcess)
         dm = DataManager(config, interactive=False)
         dm._enrich_raw_data(pd.DataFrame())
         assert seen == {"interactive": False, "logged": True}
-        assert dm.unmapped == "report"
 
         seen.clear()
         DataManager(config)._enrich_raw_data(pd.DataFrame())

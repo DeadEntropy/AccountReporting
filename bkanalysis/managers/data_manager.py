@@ -44,7 +44,7 @@ class DataManager:
 
     def __init__(self, config=None, interactive=True):
         """interactive=False: an unattended build (no keyboard prompts, never writes a mapping file; the memos that
-        still need mapping are in `self.unmapped` after `load_data_from_disk`). See `process.Process`."""
+        still need mapping are logged). See `process.Process`."""
         self._load_config(config)
         self.interactive = interactive
         self.include_xls = True
@@ -53,7 +53,6 @@ class DataManager:
         self.remove_offsetting = True
 
         self.transactions = None
-        self.unmapped = None
 
     @property
     def accounts(self):
@@ -129,7 +128,7 @@ class DataManager:
             remove_offsetting=self.remove_offsetting,
         )
         if not self.interactive:
-            self.unmapped = pr.log_unmapped(df)
+            pr.log_unmapped(df)
         return df
 
     @property
