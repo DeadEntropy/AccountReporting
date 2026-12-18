@@ -1,6 +1,7 @@
 # coding=utf8
 import ast
 import configparser
+import logging
 import os
 import re
 
@@ -18,18 +19,36 @@ from bkanalysis.process.process_helper import (
 MEMO_MAPPED = "Memo Mapped"
 MEMO_SIMPLE = "Memo Simple"
 
+# Memos the mappings deliberately leave empty: no prompt, no fallback.
+_BLANK_MEMOS = ("", "000001")
+
+log = logging.getLogger(__name__)
+
 
 class Process:
+    """Maps each transaction's memo to MemoMapped, Type and SubType using the mapping CSVs.
+
+    Two modes:
+    - interactive (default): an unknown memo or type is asked at the keyboard, the answer is added to the mappings,
+      and the mapping CSVs are saved when the object is destroyed. A missing mapping file is created empty.
+    - non-interactive (`interactive=False`, for unattended builds): never asks and never writes a mapping file. An
+      unknown memo maps to its cleaned memo (MemoSimple), an unknown type is left empty; both are listed in
+      `unmapped_report()`. A missing mapping file raises.
+    """
+
     _use_old = False
 
     @staticmethod
-    def __initialise_map(config, path, root="folder_root", default_columns=None):
+    def __initialise_map(config, path, root="folder_root", default_columns=None, create_missing=True):
+        file_path = ch.get_path(config, path, root)
         try:
-            return pd.read_csv(ch.get_path(config, path, root))
-        except Exception:
-            print(f"Could not find mapping file in: {ch.get_path(config, path, root)}.")
+            return pd.read_csv(file_path)
+        except FileNotFoundError:
+            if not create_missing:
+                raise
+            print(f"Could not find mapping file in: {file_path}.")
             try:
-                write_csv_atomic(pd.DataFrame(columns=default_columns), ch.get_path(config, path, root), index=False)
+                write_csv_atomic(pd.DataFrame(columns=default_columns), file_path, index=False)
             except Exception as e:
                 raise Exception(f"Couldnt access {os.path.abspath(ch.get_path(config, path))}") from e
             return pd.DataFrame(columns=default_columns)
@@ -38,7 +57,13 @@ class Process:
     def __save_to_csv(config, df, key, root="folder_root"):
         write_csv_atomic(df, ch.get_path(config, key, root), index=False)
 
-    def __init__(self, config=None):
+    def __init__(self, config=None, interactive=True):
+        self.interactive = interactive
+        self._mappings_loaded = False
+        # non-interactive mode: memos with no MemoMapping row, and mapped memos with no type
+        self.unmapped_memos = set()
+        self.untyped_memos = set()
+
         if config is None:
             self.config = configparser.ConfigParser()
             if len(self.config.read(ch.config_source())) != 1:
@@ -50,26 +75,31 @@ class Process:
             self.config["Mapping"],
             "path_map",
             default_columns=[MEMO_SIMPLE, MEMO_MAPPED],
+            create_missing=self.interactive,
         )
         self.map_main = Process.__initialise_map(
             self.config["Mapping"],
             "path_map_type",
             default_columns=[MEMO_MAPPED, "Type", "SubType"],
+            create_missing=self.interactive,
         )
         self.map_full_type = Process.__initialise_map(
             self.config["Mapping"],
             "path_map_full_type",
             default_columns=["Type", "FullType", "MasterType"],
+            create_missing=self.interactive,
         )
         self.map_full_subtype = Process.__initialise_map(
             self.config["Mapping"],
             "path_map_full_subtype",
             default_columns=["SubType", "FullSubType"],
+            create_missing=self.interactive,
         )
         self.map_master = Process.__initialise_map(
             self.config["Mapping"],
             "path_map_full_master_type",
             default_columns=["MasterType", "FullMasterType"],
+            create_missing=self.interactive,
         )
         self.mapping_override_df = Process.__initialise_map(
             self.config["Mapping"],
@@ -81,9 +111,15 @@ class Process:
                 "OverridesType",
                 "OverrideSubType",
             ],
+            create_missing=self.interactive,
         )
+        self._mappings_loaded = True
 
     def __del__(self):
+        # Only an interactive run saves what was learned at the keyboard; an unattended run never writes a mapping.
+        # Nothing to save either if the constructor failed before every mapping was loaded.
+        if not (self.interactive and self._mappings_loaded):
+            return
         self.__save_to_csv(self.config["Mapping"], self.map_simple, "path_map")
         self.__save_to_csv(self.config["Mapping"], self.map_main, "path_map_type")
         self.__save_to_csv(self.config["Mapping"], self.map_full_type, "path_map_full_type")
@@ -104,10 +140,22 @@ class Process:
         mapping = pd.Series(self.map_simple[MEMO_MAPPED].values, index=self.map_simple[MEMO_SIMPLE]).to_dict()
 
         memo_series_upper = memo_series.str.upper()
-        memo_mapped = memo_series_upper.map(lambda x: Process._mapping(x, mapping))
+        if self.interactive:
+            memo_mapped = memo_series_upper.map(lambda x: Process._mapping(x, mapping))
+        else:
+            memo_mapped = memo_series_upper.map(lambda x: self._mapping_unattended(x, mapping))
 
         self.map_simple = pd.DataFrame(mapping.items(), columns=[MEMO_SIMPLE, MEMO_MAPPED])
         return memo_mapped
+
+    def _mapping_unattended(self, memo, mapping):
+        """an unknown memo maps to itself (the cleaned memo) and is recorded; the mapping is left unchanged"""
+        if memo in mapping:
+            return mapping[memo]
+        if not isinstance(memo, str) or memo.strip() in _BLANK_MEMOS:
+            return ""
+        self.unmapped_memos.add(memo.strip())
+        return memo.strip()
 
     @staticmethod
     def get_full_type(type_key, type_mapping):
@@ -181,12 +229,17 @@ class Process:
                 master_type.append(m)
                 full_master_type.append(full_m)
             else:
-                t, st = get_missing_type(memo, mapping_a, mapping_b)
+                if self.interactive:
+                    t, st = get_missing_type(memo, mapping_a, mapping_b)
+                    new_row = pd.DataFrame([[memo, t, st]], columns=[MEMO_MAPPED, "Type", "SubType"])
+                    self.map_main = pd.concat([self.map_main, new_row], ignore_index=True)
+                else:
+                    # left empty and reported; never added to the mapping
+                    t, st = "", ""
+                    if isinstance(memo, str):
+                        self.untyped_memos.add(memo)
                 type.append(t)
                 subtype.append(st)
-
-                new_row = pd.DataFrame([[memo, t, st]], columns=[MEMO_MAPPED, "Type", "SubType"])
-                self.map_main = pd.concat([self.map_main, new_row], ignore_index=True)
 
                 full_type.append(self.get_full_type(t, type_mapping))
                 full_subtype.append(self.get_full_type(st, subtype_mapping))
@@ -336,6 +389,49 @@ class Process:
         if remove_offsetting:
             df_out = self.remove_offsetting(df_out, iat_value_col="Amount", adjust_dates=True)
         return df_out
+
+    def unmapped_report(self, df):
+        """non-interactive mode: one row per memo that still needs mapping, with how many transactions use it and
+        their total per currency, most frequent first. `df` is the output of `process` / `extend`.
+
+        Reason "memo": no MemoMapping row (MemoMapped fell back to the cleaned memo, and has no type either unless the
+        cleaned memo happens to have one). Reason "type": the memo is mapped, its MemoMapped has no type."""
+        columns = ["MemoSimple", "MemoMapped", "Reason", "Currency", "Count", "Amount"]
+        if df is None or df.empty or not (self.unmapped_memos or self.untyped_memos):
+            return pd.DataFrame(columns=columns)
+        memo_simple = df["MemoSimple"].fillna("").astype(str).str.upper().str.strip()
+        memo_mapped = df["MemoMapped"].fillna("").astype(str).str.upper()
+        no_memo = memo_simple.isin(self.unmapped_memos)
+        no_type = memo_mapped.isin(self.untyped_memos)
+        rows = df[no_memo | no_type].assign(
+            MemoSimple=memo_simple, MemoMapped=memo_mapped, Reason=no_memo.map({True: "memo", False: "type"})
+        )
+        if rows.empty:
+            return pd.DataFrame(columns=columns)
+        report = (
+            rows.groupby(["MemoSimple", "MemoMapped", "Reason", "Currency"], dropna=False)
+            .Amount.agg(Count="size", Amount="sum")
+            .reset_index()
+        )
+        return report.sort_values(["Count", "MemoSimple"], ascending=[False, True], kind="mergesort").reset_index(drop=True)[
+            columns
+        ]
+
+    def log_unmapped(self, df, limit=20):
+        """non-interactive mode: log a summary of the memos that still need mapping (see `unmapped_report`)"""
+        report = self.unmapped_report(df)
+        if report.empty:
+            return report
+        log.warning(
+            "%d transaction(s) on %d memo(s) need mapping (map them in an interactive run):",
+            int(report.Count.sum()),
+            report.MemoSimple.nunique(),
+        )
+        for row in report.head(limit).itertuples(index=False):
+            log.warning("  %-5s %4d  %12.2f %s  %s", row.Reason, row.Count, row.Amount, row.Currency, row.MemoSimple)
+        if len(report) > limit:
+            log.warning("  ... and %d more", len(report) - limit)
+        return report
 
     def save(self, df):
         df_copy = df.copy(True)

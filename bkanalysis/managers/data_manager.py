@@ -34,8 +34,19 @@ class DataManager:
         "SourceFile",
     ]
 
-    def __init__(self, config=None):
+    # Output order: identical inputs give an identical file. Then every other column, so the order is total.
+    SORT_KEYS = ["Date", "Account", "Asset", "Quantity", "Memo", "SourceFile"]
+    # Input order for processing. Transfer matching (IatIdentification.map_iat) pairs each row with the first eligible
+    # offsetting row, so it needs a fixed order too: the statement loader's (newest date first, then account,
+    # descending), with ties broken by every other column instead of by which file finished loading first.
+    RAW_SORT_KEYS = ["Date", "Account", "Currency", "Amount", "Memo", "SourceFile"]
+    RAW_DESCENDING = ("Date", "Account")
+
+    def __init__(self, config=None, interactive=True):
+        """interactive=False: an unattended build (no keyboard prompts, never writes a mapping file; the memos that
+        still need mapping are logged). See `process.Process`."""
         self._load_config(config)
+        self.interactive = interactive
         self.include_xls = True
         self.include_json = True
         self.ignore_overrides = True
@@ -75,10 +86,28 @@ class DataManager:
         # Processing takes exactly the standard columns: the Plaid-only ones (TransactionId, PostedDate...) aren't
         # part of the dataset yet.
         df_raw = df_raw.drop(columns=merge_plaid.PLAID_ONLY_COLUMNS, errors="ignore")
+        df_raw = DataManager._sorted(df_raw, DataManager.RAW_SORT_KEYS, DataManager.RAW_DESCENDING)
         self.transactions: pd.DataFrame = self._enrich_raw_data(df_raw)[DataManager.COLUMNS].rename(
             {"Currency": "Asset", "Amount": "Quantity"}, axis=1
         )
         self.transactions["Date"] = normalize_date_column(self.transactions["Date"])
+        self.transactions = DataManager._sorted(self.transactions, DataManager.SORT_KEYS)
+
+    @staticmethod
+    def _sorted(df: pd.DataFrame, sort_keys, descending=()) -> pd.DataFrame:
+        """the rows in a fixed order that doesn't depend on the order they were loaded in: by `sort_keys` (those in
+        `descending` newest / largest first), then by every other column"""
+        keys = [c for c in sort_keys if c in df.columns]
+        keys += [c for c in df.columns if c not in keys]
+
+        def as_sortable(col: pd.Series) -> pd.Series:
+            # dates and numbers sort by value; the other columns as text, so mixed types (str / NaN / numbers) compare
+            if pd.api.types.is_datetime64_any_dtype(col) or pd.api.types.is_numeric_dtype(col):
+                return col
+            return col.fillna("").astype(str)
+
+        ascending = [c not in descending for c in keys]
+        return df.sort_values(keys, ascending=ascending, key=as_sortable, kind="mergesort").reset_index(drop=True)
 
     def _load_raw_data_from_disk(self) -> pd.DataFrame:
         """returns the transaction data from file: the statements, plus the Plaid source when the config has a
@@ -92,12 +121,15 @@ class DataManager:
 
     def _enrich_raw_data(self, df_raw) -> pd.DataFrame:
         """return the transaction data enriched with the mapping"""
-        pr = process.Process(self.config)
-        return pr.process(
+        pr = process.Process(self.config, interactive=self.interactive)
+        df = pr.process(
             df_raw,
             ignore_overrides=self.ignore_overrides,
             remove_offsetting=self.remove_offsetting,
         )
+        if not self.interactive:
+            pr.log_unmapped(df)
+        return df
 
     @property
     def map_account_type(self):
