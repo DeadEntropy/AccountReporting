@@ -21,17 +21,17 @@ pytest --cov=bkanalysis --cov-report=html tests/
 # Open htmlcov/index.html in a browser to view detailed report
 
 # Run specific test file
-pytest tests/unit/test_tax.py -v
+pytest tests/unit/test_process.py -v
 
 # Run specific test class
-pytest tests/unit/test_tax.py::TestTax -v
+pytest tests/unit/test_process.py::TestProcessMemoMapping -v
 
 # Run specific test
-pytest tests/unit/test_tax.py::TestTax::test_tax_basic_band -v
+pytest tests/unit/test_process.py::TestProcessMemoMapping::test_map_memo_simple_mapping -v
 ```
 
 ### Coverage Threshold
-The project enforces a **75% code coverage** threshold. CI/CD will fail if coverage drops below this level.
+`pyproject.toml` sets a **75% code coverage** threshold (`fail_under`) for local `pytest --cov` runs; CI doesn't check coverage.
 
 ---
 
@@ -132,22 +132,6 @@ def test_my_feature(self, config):
 
 ### Phase 2: Supporting Modules (Complete ✅)
 
-#### Phase 2.1: Portfolio Module (Complete ✅)
-**Status:** Complete
-**Coverage Achieved:**
-- cache.py: 92.31% (up from 0%)
-- portfolio.py: 59.77% (up from 0%)
-**Tests:** 18 tests
-
-**Key Features Tested:**
-- CacheDict initialization and JSON persistence (with mocking)
-- get_benchmarks() - benchmark time series normalization
-- process_stock() - stock data processing with market_prices integration
-- clean_time_series() - time series data cleaning
-- get_portfolio_ts() - portfolio aggregation and normalization
-- total_return() - return calculations
-**Test Patterns:** Complete mocking of market_prices external calls
-
 #### Phase 2.2: Process Module (Complete ✅)
 **Status:** Complete
 **Coverage Achieved:**
@@ -199,6 +183,7 @@ def test_my_feature(self, config):
 ---
 
 ## Test Execution Summary
+Historical snapshot from the end of Phase 2; some of these test files have since been removed with their modules.
 ```
 Total Tests: 387 passed, 1 skipped (81 new Phase 2 tests)
 Execution Time: 3.43 seconds
@@ -229,17 +214,14 @@ Phase 2 Test Files: test_portfolio.py (18), test_process.py (28), test_projectio
 - manager_helper.py: 91.30%
 - data_manager.py: 84.21%
 - iat_identification.py: 84.81%
-- portfolio/cache.py: 92.31%
 
 ### Good (50-79%)
 - market_loader.py: 57.53%
 - market.py: 54.00%
 - transformation_manager.py: 73.10%
 - transformation_manager_cache.py: 79.17%
-- tax.py: 61.22%
 - projection.py: 64.91%
 - status.py: 58.33%
-- portfolio.py: 59.77%
 
 ### Needs Work (<50%)
 - market_prices.py: 47.88%
@@ -310,7 +292,6 @@ Continue testing remaining **27/31 account transforms** (currently 4 done):
 
 ### Alternative: Fill Coverage Gaps in Phase 2
 - market_prices.py: 47.88% → target 65%+ (cache/ISIN functions)
-- portfolio.py: 59.77% → target 75%+ 
 - process.py: 46.15% → target 65%+
 - Estimated: 50+ additional tests
 
@@ -326,18 +307,13 @@ Continue testing remaining **27/31 account transforms** (currently 4 done):
 
 ## CI/CD Integration
 
-Tests run automatically on:
-- Push to `main` or `develop` branches
-- Pull requests to `main` or `develop` branches
-- Tests run on Python 3.9, 3.10, and 3.11
-- Coverage must be ≥75% to pass CI
+Tests run automatically on every push and pull request to `master` (Python 3.11): flake8 (syntax errors and
+undefined names) and the full `pytest` suite.
 
-GitHub Actions workflow: `.github/workflows/test-coverage.yml`
+GitHub Actions workflow: `.github/workflows/python-package.yml`
 
-To view coverage:
-1. Check CI job output for summary
-2. Codecov artifacts available in GitHub Actions artifacts
-3. Run locally: `pytest --cov=bkanalysis --cov-report=html` then open `htmlcov/index.html`
+To view coverage, run locally: `pytest --cov=bkanalysis --cov-report=html` then open `htmlcov/index.html`
+(settings in `pyproject.toml`).
 
 ---
 

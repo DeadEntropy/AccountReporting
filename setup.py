@@ -1,5 +1,8 @@
 from setuptools import setup, find_packages
 
+# bkfeed (Plaid fetch) only. tzdata: the slim image has no time zones
+FEED = ["plaid-python>=48.2,<49", "python-dotenv>=1.0", "tzdata"]
+
 setup(
     name="bkanalysis",
     version="0.3",
@@ -8,17 +11,18 @@ setup(
     url="https://github.com/DeadEntropy/AccountReporting",
     install_requires=[
         "pandas>=3.0",
-        "numpy",
-        "matplotlib",
+        "numpy>=1.23.5",
+        "matplotlib>=3.6.2",
         "plotly>=6.1.2",  # imported by bkanalysis.managers (FigureManager) and bkanalysis.ui
         "mortgage",
         "yfinance>=1.6.0",
-        "yahooquery>=2.4.1",
-        "cachetools",
-    ],  # external packages as dependencies
-    # bkfeed (Plaid fetch) only: pip install .[feed]. The dashboard image doesn't need it.
+        "requests>=2.31.0",
+        "cachetools>=5.2.0",
+    ],  # external packages as dependencies: the only list of them (no requirements.txt)
     extras_require={
-        "feed": ["plaid-python>=48.2,<49", "python-dotenv>=1.0", "tzdata"],  # tzdata: the slim image has no time zones
+        "feed": FEED,  # pip install .[feed]. The dashboard image doesn't need it.
+        "test": ["pytest>=7.0.0", "pytest-cov>=4.0.0"] + FEED,  # the suite covers bkfeed too; CI installs .[test]
+        "notebook": ["nbformat>=4.2.0"],  # plotly figures in Jupyter
     },
     entry_points={"console_scripts": ["bkfeed=bkfeed.cli:main"]},
 )
