@@ -210,8 +210,8 @@ class TestDataManagerOrder:
                 "Type": ["", None, "T", ""],
             }
         )
-        first = DataManager._sorted(df)
-        second = DataManager._sorted(df.iloc[::-1])
+        first = DataManager._sorted(df, DataManager.SORT_KEYS)
+        second = DataManager._sorted(df.iloc[::-1], DataManager.SORT_KEYS)
         pd.testing.assert_frame_equal(first, second)
         assert list(first.Memo) == ["y", "pension a", "pension b", "x"]
 
@@ -238,3 +238,27 @@ class TestDataManagerOrder:
         seen.clear()
         DataManager(config)._enrich_raw_data(pd.DataFrame())
         assert seen == {"interactive": True}
+
+    def test_transfer_matching_is_independent_of_load_order(self, config, mapping_dir, no_keyboard, monkeypatch):
+        """one credit can offset either of two identical-amount debits: the build must pick the same one whatever
+        order the files finished loading in (map_iat takes the first eligible row)"""
+        with open(mapping_dir / "MemoMapping.csv", "a") as f:
+            f.write("TRANSFER ONE,SAVE\nTRANSFER TWO,SAVE\nTRANSFER IN,SAVE\n")
+        with open(mapping_dir / "TypeMapping.csv", "a") as f:
+            f.write("SAVE,SA,\n")
+        with open(mapping_dir / "FullTypeMapping.csv", "a") as f:
+            f.write("SA,Savings,SAV\n")
+        raw = transactions(["TRANSFER ONE", "TRANSFER TWO", "TRANSFER IN"], [-100.0, -100.0, 100.0])
+        raw["Account"] = ["Z", "Z", "A"]
+        raw["SourceFile"] = ["z1.csv", "z2.csv", "a.csv"]
+
+        def build(rows):
+            dm = DataManager(config, interactive=False)
+            monkeypatch.setattr(dm, "_load_raw_data_from_disk", lambda: rows.copy())
+            dm.load_data_from_disk()
+            return dm.transactions
+
+        first = build(raw)
+        second = build(raw.iloc[[1, 0, 2]].reset_index(drop=True))
+        pd.testing.assert_frame_equal(first, second)
+        assert sorted(first.FacingAccount.fillna("")) == ["", "A", "Z"]
