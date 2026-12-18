@@ -10,7 +10,8 @@ A data root holds `input/` (statements, Plaid raw files, mappings), `config/` (c
   `--replace` is given **and** the target is itself a clone (it has the CLONE.json note this tool leaves), so a wrong
   path can't wipe a folder that isn't a clone (the source, for one).
 - Files get the usual permissions of new files (not the source's: a read-only source would give a read-only clone)
-  and keep their modification times. Hidden temporary files (`.*.tmp`, from an interrupted write) are skipped.
+  and keep their modification times. Hidden temporary files left by an interrupted write (`.*.tmp`, or
+  `.<random>.tmp.<name>` from bkanalysis.file_io) are skipped.
 
 Standard library only: runs on Windows, Linux and in the containers.
 """
@@ -102,7 +103,7 @@ def _copy_tree(src: Path, dst: Path) -> tuple[int, int]:
     files = size = 0
     dst.mkdir()
     for entry in sorted(src.iterdir()):
-        if entry.name.startswith(".") and entry.name.endswith(".tmp"):
+        if _is_temporary(entry.name):
             continue
         if entry.is_dir():
             n, b = _copy_tree(entry, dst / entry.name)
@@ -113,6 +114,12 @@ def _copy_tree(src: Path, dst: Path) -> tuple[int, int]:
             os.utime(dst / entry.name, ns=(st.st_atime_ns, st.st_mtime_ns))
             files, size = files + 1, size + st.st_size
     return files, size
+
+
+def _is_temporary(name: str) -> bool:
+    """A hidden temporary file left by an interrupted write: `.<name>.tmp` style, or bkanalysis.file_io's
+    `.<random>.tmp.<name>`."""
+    return name.startswith(".") and (name.endswith(".tmp") or ".tmp." in name)
 
 
 def main(argv=None) -> int:

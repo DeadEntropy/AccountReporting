@@ -18,6 +18,7 @@ def source(tmp_path):
     (root / "input" / "statements" / "Chase.csv").write_text("a,b\n1,2\n")
     (root / "input" / "statements" / "ubs-pension" / "IVGE.csv").write_text("x\n")
     (root / "input" / "statements" / ".Chase.csv.1234.tmp").write_text("half")
+    (root / "input" / "mapping" / ".9f3a2b1c4d5e.tmp.MemoMapping.csv").write_text("half")
     (root / "input" / "mapping").mkdir()
     (root / "input" / "mapping" / "MemoMapping.csv").write_text("m\n")
     (root / "config").mkdir()
