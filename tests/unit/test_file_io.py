@@ -1,7 +1,11 @@
 """Tests for bkanalysis.file_io.write_csv_atomic: complete or not at all, permissions kept, symlinks followed."""
 
+import errno
 import os
+import shutil
 import stat
+import subprocess
+import sys
 
 import pandas as pd
 import pytest
@@ -201,3 +205,126 @@ def test_new_target_is_written_by_pandas_as_usual(tmp_path):
     spy = _ModeSpy()
     write_csv_atomic(spy, tmp_path / "out.csv", index=False)
     assert spy.modes == [None]
+
+
+# --- CodeRabbit review on PR #47 ---------------------------------------------------------------------------------
+
+def test_home_folder_is_expanded(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    write_csv_atomic(DF, "~/out.csv", index=False)
+    assert pd.read_csv(tmp_path / "out.csv").equals(DF)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="symlinks")
+def test_compression_comes_from_the_name_asked_for_not_the_link_target(tmp_path):
+    real = tmp_path / "backing"
+    real.write_text("old\n")
+    link = tmp_path / "out.csv.gz"
+    link.symlink_to(real)
+    write_csv_atomic(DF, link, index=False)
+    assert pd.read_csv(link).equals(DF)  # gzip, readable through the .gz name
+
+
+def test_append_mode_is_refused_and_the_file_left_alone(tmp_path):
+    target = tmp_path / "out.csv"
+    target.write_text("old\n")
+    with pytest.raises(ValueError, match="mode"):
+        write_csv_atomic(DF, target, index=False, mode="a")
+    assert target.read_text() == "old\n"
+    assert leftovers(tmp_path) == []
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX permissions")
+@pytest.mark.parametrize("exists", [False, True])
+def test_works_under_a_umask_that_removes_the_owner_write_permission(tmp_path, exists):
+    target = tmp_path / "out.csv"
+    if exists:
+        target.write_text("old\n")
+        os.chmod(target, 0o640)
+    old_umask = os.umask(0o377)
+    try:
+        write_csv_atomic(DF, target, index=False)
+    finally:
+        os.umask(old_umask)
+    assert pd.read_csv(target).equals(DF)
+    assert stat.S_IMODE(target.stat().st_mode) == (0o640 if exists else 0o400)
+
+
+@pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0, reason="POSIX permissions, not as root")
+def test_a_file_the_writer_may_not_write_is_not_replaced(tmp_path):
+    """Like a plain to_csv: write access to the folder alone doesn't allow replacing a read-only file."""
+    target = tmp_path / "out.csv"
+    target.write_text("old\n")
+    os.chmod(target, 0o444)
+    with pytest.raises(PermissionError):
+        write_csv_atomic(DF, target, index=False)
+    assert target.read_text() == "old\n"
+    assert leftovers(tmp_path) == []
+
+
+def _acl_supported(folder):
+    if not hasattr(os, "getxattr") or shutil.which("setfacl") is None:
+        return False
+    probe = folder / "probe"
+    probe.write_text("")
+    ok = subprocess.run(["setfacl", "-m", f"u:{os.getuid()}:r", str(probe)], capture_output=True).returncode == 0
+    probe.unlink()
+    return ok
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux ACLs")
+def test_an_inherited_acl_grants_nothing_the_old_file_did_not(tmp_path):
+    """A folder default ACL giving another account read access must not reach a file whose old version excluded it."""
+    if not _acl_supported(tmp_path):
+        pytest.skip("no ACL support here")
+    other = 65534  # nobody: an account the old file doesn't grant
+    folder = tmp_path / "out"
+    folder.mkdir()
+    target = folder / "out.csv"
+    target.write_text("old\n")
+    os.chmod(target, 0o640)
+    subprocess.run(["setfacl", "-d", "-m", f"u:{other}:r", str(folder)], check=True)
+    write_csv_atomic(DF, target, index=False)
+    acl = subprocess.run(["getfacl", "-n", "-p", str(target)], capture_output=True, text=True, check=True).stdout
+    assert f"user:{other}:" not in acl
+    assert stat.S_IMODE(target.stat().st_mode) == 0o640
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux ACLs")
+def test_the_old_file_acl_is_kept(tmp_path):
+    if not _acl_supported(tmp_path):
+        pytest.skip("no ACL support here")
+    other = 65534
+    target = tmp_path / "out.csv"
+    target.write_text("old\n")
+    os.chmod(target, 0o640)
+    subprocess.run(["setfacl", "-m", f"u:{other}:r", str(target)], check=True)
+    write_csv_atomic(DF, target, index=False)
+    acl = subprocess.run(["getfacl", "-n", "-p", str(target)], capture_output=True, text=True, check=True).stdout
+    assert f"user:{other}:r--" in acl
+
+
+def _failing_dir_fsync(err):
+    real = os.fsync
+
+    def fsync(fd):
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            raise OSError(err, os.strerror(err))
+        real(fd)
+    return fsync
+
+
+@pytest.mark.skipif(os.name != "posix", reason="folder fsync")
+def test_folder_sync_not_supported_is_ignored(tmp_path, monkeypatch):
+    monkeypatch.setattr(os, "fsync", _failing_dir_fsync(errno.EINVAL))
+    write_csv_atomic(DF, tmp_path / "out.csv", index=False)
+    assert pd.read_csv(tmp_path / "out.csv").equals(DF)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="folder fsync")
+def test_folder_sync_storage_error_is_raised_saying_the_file_was_replaced(tmp_path, monkeypatch):
+    monkeypatch.setattr(os, "fsync", _failing_dir_fsync(errno.EIO))
+    with pytest.raises(OSError, match="was replaced"):
+        write_csv_atomic(DF, tmp_path / "out.csv", index=False)
+    assert pd.read_csv(tmp_path / "out.csv").equals(DF)
