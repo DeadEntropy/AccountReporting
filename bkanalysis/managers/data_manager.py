@@ -34,14 +34,21 @@ class DataManager:
         "SourceFile",
     ]
 
-    def __init__(self, config=None):
+    # Output order: identical inputs give an identical file. Then every other column, so the order is total.
+    SORT_KEYS = ["Date", "Account", "Asset", "Quantity", "Memo", "SourceFile"]
+
+    def __init__(self, config=None, interactive=True):
+        """interactive=False: an unattended build (no keyboard prompts, never writes a mapping file; the memos that
+        still need mapping are in `self.unmapped` after `load_data_from_disk`). See `process.Process`."""
         self._load_config(config)
+        self.interactive = interactive
         self.include_xls = True
         self.include_json = True
         self.ignore_overrides = True
         self.remove_offsetting = True
 
         self.transactions = None
+        self.unmapped = None
 
     @property
     def accounts(self):
@@ -79,6 +86,21 @@ class DataManager:
             {"Currency": "Asset", "Amount": "Quantity"}, axis=1
         )
         self.transactions["Date"] = normalize_date_column(self.transactions["Date"])
+        self.transactions = DataManager._sorted(self.transactions)
+
+    @staticmethod
+    def _sorted(df: pd.DataFrame) -> pd.DataFrame:
+        """the rows in a fixed order that doesn't depend on the order they were loaded in"""
+        keys = [c for c in DataManager.SORT_KEYS if c in df.columns]
+        keys += [c for c in df.columns if c not in keys]
+
+        def as_sortable(col: pd.Series) -> pd.Series:
+            # Date and Quantity sort by value; the other columns as text, so mixed types (str / NaN / numbers) compare
+            if col.name in ("Date", "Quantity"):
+                return col
+            return col.fillna("").astype(str)
+
+        return df.sort_values(keys, key=as_sortable, kind="mergesort").reset_index(drop=True)
 
     def _load_raw_data_from_disk(self) -> pd.DataFrame:
         """returns the transaction data from file: the statements, plus the Plaid source when the config has a
@@ -92,12 +114,15 @@ class DataManager:
 
     def _enrich_raw_data(self, df_raw) -> pd.DataFrame:
         """return the transaction data enriched with the mapping"""
-        pr = process.Process(self.config)
-        return pr.process(
+        pr = process.Process(self.config, interactive=self.interactive)
+        df = pr.process(
             df_raw,
             ignore_overrides=self.ignore_overrides,
             remove_offsetting=self.remove_offsetting,
         )
+        if not self.interactive:
+            self.unmapped = pr.log_unmapped(df)
+        return df
 
     @property
     def map_account_type(self):
