@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from bkanalysis.file_io import write_csv_atomic
 from bkanalysis.market import market_loader
 from bkanalysis.managers.data_manager import DataManager
 
@@ -26,9 +27,9 @@ class MarketManager:
         return str(p.with_name(f"{p.stem}_asset_map{p.suffix or '.csv'}"))
 
     def to_disk(self, path: str) -> None:
-        """saves the transactions to disk"""
-        self.prices.to_csv(path, index=True)
-        pd.Series(self.asset_map, name="AssetMap").to_csv(MarketManager._asset_map_path(path))
+        """saves the prices and the asset map to disk (each file atomically)"""
+        write_csv_atomic(self.prices, path, index=True)
+        write_csv_atomic(pd.Series(self.asset_map, name="AssetMap"), MarketManager._asset_map_path(path))
 
     def load_pregenerated_data(self, path) -> None:
         """loads the pregenerated data from disk"""

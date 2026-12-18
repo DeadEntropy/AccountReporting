@@ -6,6 +6,7 @@ import re
 
 import pandas as pd
 from bkanalysis.config import config_helper as ch
+from bkanalysis.file_io import write_csv_atomic
 from bkanalysis.process.iat_identification import IatIdentification
 
 from bkanalysis.process.process_helper import (
@@ -28,14 +29,14 @@ class Process:
         except Exception:
             print(f"Could not find mapping file in: {ch.get_path(config, path, root)}.")
             try:
-                pd.DataFrame(columns=default_columns).to_csv(ch.get_path(config, path, root), index=False)
+                write_csv_atomic(pd.DataFrame(columns=default_columns), ch.get_path(config, path, root), index=False)
             except Exception as e:
                 raise Exception(f"Couldnt access {os.path.abspath(ch.get_path(config, path))}") from e
             return pd.DataFrame(columns=default_columns)
 
     @staticmethod
     def __save_to_csv(config, df, key, root="folder_root"):
-        df.to_csv(ch.get_path(config, key, root), index=False)
+        write_csv_atomic(df, ch.get_path(config, key, root), index=False)
 
     def __init__(self, config=None):
         if config is None:
@@ -339,7 +340,7 @@ class Process:
     def save(self, df):
         df_copy = df.copy(True)
         df_copy.Date = df_copy.Date.apply(lambda x: x.strftime("%d-%b-%Y"))
-        df_copy.to_csv(ch.resolve(self.config["IO"]["path_processed"]), index=False)
+        write_csv_atomic(df_copy, ch.resolve(self.config["IO"]["path_processed"]), index=False)
 
     def process_save(self):
         df_raw = pd.read_csv(ch.resolve(self.config["IO"]["path_aggregated"]), parse_dates=[0])

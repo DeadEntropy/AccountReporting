@@ -42,6 +42,7 @@ from bkanalysis.transforms.account_transforms import (
     mortgage_script_transform,
 )
 from bkanalysis.config import config_helper as ch
+from bkanalysis.file_io import write_csv_atomic
 from bkanalysis.market.market import Market
 from bkanalysis.market import market_loader as ml
 
@@ -231,7 +232,7 @@ class Loader:
     def save(self, df):
         df_copy = df.copy(True)
         df_copy.Date = df_copy.Date.apply(lambda x: x.strftime("%d-%b-%Y"))
-        df_copy.to_csv(ch.resolve(self.config["IO"]["path_aggregated"]), index=False)
+        write_csv_atomic(df_copy, ch.resolve(self.config["IO"]["path_aggregated"]), index=False)
 
     def load_save(self):
         df = self.load_all()

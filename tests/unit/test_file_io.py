@@ -1,0 +1,107 @@
+"""Tests for bkanalysis.file_io.write_csv_atomic: complete or not at all, permissions kept, symlinks followed."""
+
+import os
+import stat
+
+import pandas as pd
+import pytest
+
+from bkanalysis.file_io import write_csv_atomic
+
+DF = pd.DataFrame({"Date": ["2026-01-02", "2026-01-03"], "Amount": [1.5, -2.0], "Memo": ["CAFÉ", "SHOP, INC"]})
+
+
+def leftovers(folder):
+    """Temporary files left behind in `folder` (hidden .<name>.*.tmp)."""
+    return [p.name for p in folder.iterdir() if p.name.endswith(".tmp")]
+
+
+def test_writes_same_content_as_to_csv(tmp_path):
+    target = tmp_path / "out.csv"
+    write_csv_atomic(DF, target, index=False)
+    expected = tmp_path / "expected.csv"
+    DF.to_csv(expected, index=False)
+    assert target.read_bytes() == expected.read_bytes()
+    assert leftovers(tmp_path) == []
+
+
+def test_accepts_a_series_and_str_path(tmp_path):
+    target = tmp_path / "map.csv"
+    write_csv_atomic(pd.Series({"A": "x", "B": "y"}, name="AssetMap"), str(target))
+    assert pd.read_csv(target, index_col=0)["AssetMap"].to_dict() == {"A": "x", "B": "y"}
+
+
+def test_replaces_an_existing_file(tmp_path):
+    target = tmp_path / "out.csv"
+    target.write_text("old content\n")
+    write_csv_atomic(DF, target, index=False)
+    assert pd.read_csv(target).equals(DF)
+    assert leftovers(tmp_path) == []
+
+
+def test_failure_keeps_the_old_file_and_removes_the_temporary_one(tmp_path):
+    target = tmp_path / "out.csv"
+    target.write_text("old content\n")
+
+    class Broken:
+        def to_csv(self, f, **kwargs):
+            f.write("half written")
+            raise RuntimeError("disk full")
+
+    with pytest.raises(RuntimeError, match="disk full"):
+        write_csv_atomic(Broken(), target)
+    assert target.read_text() == "old content\n"
+    assert leftovers(tmp_path) == []
+
+
+def test_failure_without_an_existing_file_creates_nothing(tmp_path):
+    class Broken:
+        def to_csv(self, f, **kwargs):
+            raise RuntimeError("boom")
+
+    with pytest.raises(RuntimeError):
+        write_csv_atomic(Broken(), tmp_path / "out.csv")
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX permissions")
+def test_keeps_the_permissions_of_the_replaced_file(tmp_path):
+    target = tmp_path / "out.csv"
+    target.write_text("old\n")
+    os.chmod(target, 0o664)
+    write_csv_atomic(DF, target, index=False)
+    assert stat.S_IMODE(target.stat().st_mode) == 0o664
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX permissions")
+def test_new_file_gets_the_usual_permissions_not_owner_only(tmp_path):
+    old_umask = os.umask(0o022)
+    try:
+        target = tmp_path / "out.csv"
+        write_csv_atomic(DF, target, index=False)
+    finally:
+        os.umask(old_umask)
+    assert stat.S_IMODE(target.stat().st_mode) == 0o644
+
+
+@pytest.mark.skipif(os.name != "posix", reason="symlinks")
+def test_follows_a_symlink_and_replaces_its_target(tmp_path):
+    real = tmp_path / "real.csv"
+    real.write_text("old\n")
+    link = tmp_path / "link.csv"
+    link.symlink_to(real)
+    write_csv_atomic(DF, link, index=False)
+    assert link.is_symlink()
+    assert pd.read_csv(real).equals(DF)
+
+
+def test_relative_path_in_the_current_folder(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    write_csv_atomic(DF, "out.csv", index=False)
+    assert pd.read_csv(tmp_path / "out.csv").equals(DF)
+    assert leftovers(tmp_path) == []
+
+
+def test_missing_folder_raises_and_writes_nothing(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        write_csv_atomic(DF, tmp_path / "missing" / "out.csv")
