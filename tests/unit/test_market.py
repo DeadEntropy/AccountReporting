@@ -505,3 +505,45 @@ class TestMarketIntegration:
         # Get price in original currency
         price_usd = market.get_price('AAPL', dates[0])
         assert price_usd.currency == 'USD'
+
+
+class TestLoadPricesWithoutTheReferenceCurrency:
+    """MarketManager.load_prices end to end, with only the Yahoo calls replaced: holdings in GBP only, valued in USD."""
+
+    class _Data:
+        def __init__(self):
+            self.transactions = pd.DataFrame({"Asset": ["GBP", "GBP"],
+                                              "Date": pd.to_datetime(["2026-11-02", "2026-11-04"])})
+
+        @property
+        def assets(self):
+            return self.transactions.groupby("Asset").Date.min().to_dict()
+
+    def test_values_gbp_in_usd(self):
+        from bkanalysis.managers.market_manager import MarketManager
+        from bkanalysis.market import market_prices
+
+        market_prices.clear_caches()
+        days = pd.date_range("2026-10-01", datetime.today().date())
+        history = pd.DataFrame({"Close": 1.25}, index=days)
+        with patch("bkanalysis.market.market_prices.get_history", return_value=history) as get_history, \
+                patch("bkanalysis.market.market_prices.get_currency", return_value="USD"):
+            config = configparser.ConfigParser()
+            config["Market"] = {"source_map": "{}"}
+            mm = MarketManager("USD", config)
+            mm.load_prices(self._Data())
+        assert {c.args[0] for c in get_history.call_args_list} == {"GBPUSD=X"}
+        gbp = mm.prices.loc["GBPUSD=X"]
+        assert gbp.index.min() == pd.Timestamp("2026-11-02")
+        assert gbp.index.max() == pd.Timestamp(datetime.today().date())
+        assert (gbp.AssetPriceInRefCurrency == 1.25).all()
+        usd = mm.prices.loc["USDUSD=X"]  # no USD holding: the constant series starts with the dataset
+        assert usd.index.min() == pd.Timestamp("2026-11-02") and (usd.AssetPriceInRefCurrency == 1.0).all()
+
+
+def test_clear_caches_forgets_downloads():
+    from bkanalysis.market import market_prices
+
+    market_prices.mem_cache_history["key"] = "old download"
+    market_prices.clear_caches()
+    assert "key" not in market_prices.mem_cache_history

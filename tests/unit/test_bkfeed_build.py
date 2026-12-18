@@ -6,6 +6,7 @@ import logging
 import pandas as pd
 import pytest
 
+from bkanalysis.managers.market_manager import MarketManager
 from bkfeed import build, cli, raw_files_handler, refresh, scheduler
 from bkfeed import config as bkconfig
 from bkfeed.config import Connection, Settings
@@ -20,6 +21,25 @@ STATEMENT_HEADER = merge_tests.STATEMENT_HEADER
 @pytest.fixture(autouse=True)
 def _no_data_root(monkeypatch):
     monkeypatch.delenv("BK_DATA_ROOT", raising=False)
+
+
+PRICE_CALLS = []
+
+
+def fake_load_prices(self, data_manager):
+    """MarketManager.load_prices without Yahoo Finance: price 1.0 for each of the dataset's assets, to 2026-11-05."""
+    PRICE_CALLS.append((self.ref_currency, len(data_manager.transactions)))
+    assets = sorted(data_manager.transactions["Asset"].unique())
+    dates = pd.date_range("2026-11-01", "2026-11-05")
+    index = pd.MultiIndex.from_product([assets, dates], names=["AssetMapped", "Date"])
+    self.prices = pd.DataFrame({"AssetPriceInRefCurrency": 1.0, "AssetPriceChangeInRefCurrency": 0.0}, index=index)
+    self.asset_map = {a: a for a in assets}
+
+
+@pytest.fixture(autouse=True)
+def _no_network_prices(monkeypatch):
+    PRICE_CALLS.clear()
+    monkeypatch.setattr(MarketManager, "load_prices", fake_load_prices)
 
 
 @pytest.fixture
@@ -41,7 +61,8 @@ def outputs(settings):
 class TestBuild:
     def test_writes_the_dataset_and_an_empty_unmapped_list(self, settings, lake_config):
         result = build.build(settings, lake_config)
-        assert outputs(settings) == ["data_manager.csv", "unmapped_memos.csv"]
+        assert outputs(settings) == ["data_manager.csv", "data_market.csv", "data_market_asset_map.csv",
+                                     "unmapped_memos.csv"]
         df = pd.read_csv(settings.data_path / "data_manager.csv")
         assert len(df) == result.rows == 4
         assert result.last_date == dt.date(2026, 11, 4)
@@ -79,8 +100,9 @@ class TestBuild:
 
         monkeypatch.setattr(DataManager, "load_data_from_disk", locked("read", DataManager.load_data_from_disk))
         monkeypatch.setattr(DataManager, "to_disk", locked("write", DataManager.to_disk))
+        monkeypatch.setattr(MarketManager, "to_disk", locked("prices", MarketManager.to_disk))
         build.build(settings, lake_config)
-        assert seen == ["read", "write"]
+        assert seen == ["read", "write", "prices"]
         with raw_files_handler.fetch_lock(settings.plaid_path):  # released afterwards
             pass
 
@@ -97,6 +119,80 @@ class TestBuild:
             build.build(settings, lake_config)
         assert (settings.data_path / "data_manager.csv").read_text() == "previous\n"
         assert "(data_manager.csv is unchanged)" in build.describe(failure.value)
+
+    def test_rebuilds_the_prices_for_the_dataset_in_usd(self, settings, lake_config):
+        result = build.build(settings, lake_config)
+        assert PRICE_CALLS == [("USD", 4)]
+        assert (result.prices.assets, result.prices.last_date) == (1, dt.date(2026, 11, 5))
+        mm = MarketManager("USD")
+        mm.load_pregenerated_data(str(settings.data_path / "data_market.csv"))  # what the dashboard reads
+        assert len(mm.prices) == 5 and mm.asset_map
+        assert build.describe(result).endswith("; prices for 1 asset(s) to 2026-11-05 -> data_market.csv")
+
+    def test_a_price_failure_keeps_the_previous_prices_and_the_new_dataset(self, settings, lake_config, monkeypatch, capsys):
+        build.build(settings, lake_config)
+        before = {f: (settings.data_path / f).read_bytes() for f in ("data_market.csv", "data_market_asset_map.csv")}
+
+        def offline(self, data_manager):
+            raise ConnectionError("Yahoo Finance unreachable")
+
+        monkeypatch.setattr(MarketManager, "load_prices", offline)
+        result = build.build(settings, lake_config)  # doesn't raise: the dataset is written
+        assert result.prices_failed and result.rows == 4
+        assert {f: (settings.data_path / f).read_bytes() for f in before} == before
+        line = build.describe(result)
+        assert line.startswith("ok build: 4 rows") and "prices FAILED: ConnectionError" in line
+        assert "(data_market.csv is unchanged)" in line
+        assert cli._print_build(result) == 1 and "prices FAILED" in capsys.readouterr().err
+        assert refresh.RefreshResult(fetches=[], build=result).build_failed
+
+    def test_every_build_downloads_fresh_prices(self, settings, lake_config, monkeypatch):
+        from bkanalysis.market import market_prices
+
+        seen = []
+        monkeypatch.setattr(MarketManager, "load_prices", lambda self, dm: (
+            seen.append(dict(market_prices.mem_cache_history)), fake_load_prices(self, dm)))
+        market_prices.mem_cache_history["VTI 10y"] = "yesterday's download"  # what serve's last build left
+        build.build(settings, lake_config)
+        assert seen == [{}]
+
+    def test_a_failed_price_sync_says_the_new_prices_may_be_in_place(self, settings, lake_config, monkeypatch):
+        from bkanalysis.file_io import ReplacedNotSyncedError
+
+        def replaced_not_synced(self, path):
+            raise ReplacedNotSyncedError("syncing the folder failed")
+
+        monkeypatch.setattr(MarketManager, "to_disk", replaced_not_synced)
+        result = build.build(settings, lake_config)
+        assert isinstance(result.prices, build.PricesNotSyncedError) and result.prices_failed
+        line = build.describe(result)
+        assert "the new data_market.csv may be in place but not on disk yet" in line and "is unchanged" not in line
+
+    def test_a_failed_prices_write_puts_the_previous_asset_map_back(self, settings, lake_config, monkeypatch):
+        build.build(settings, lake_config)
+        files = ("data_market.csv", "data_market_asset_map.csv")
+        before = {f: (settings.data_path / f).read_bytes() for f in files}
+        from bkanalysis.managers import market_manager
+
+        real_write = market_manager.write_csv_atomic
+
+        def prices_disk_full(data, path, **kwargs):
+            if path.endswith("data_market.csv"):
+                raise OSError("disk full")
+            return real_write(data, path, **kwargs)
+
+        monkeypatch.setattr(market_manager, "write_csv_atomic", prices_disk_full)
+        monkeypatch.setattr(MarketManager, "load_prices", lambda self, dm: (
+            fake_load_prices(self, dm), self.asset_map.update({"NEW": "NEW.X"})))  # a changed map
+        result = build.build(settings, lake_config)
+        assert result.prices_failed and "(data_market.csv is unchanged)" in build.describe(result)
+        assert {f: (settings.data_path / f).read_bytes() for f in files} == before
+
+    def test_no_prices_at_all_is_a_price_failure(self, settings, lake_config, monkeypatch):
+        monkeypatch.setattr(MarketManager, "load_prices", lambda self, dm: None)
+        result = build.build(settings, lake_config)
+        assert result.prices_failed and "no prices loaded" in build.describe(result)
+        assert "data_market.csv" not in outputs(settings)
 
     def test_refuses_another_environment_folder(self, settings, lake_config):
         with pytest.raises(build.BuildError, match="refusing to build from another folder"):

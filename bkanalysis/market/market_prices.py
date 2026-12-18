@@ -11,6 +11,14 @@ mem_cache_history = LRUCache(maxsize=1024)
 mem_cache_currency = LRUCache(maxsize=1024)
 mem_cache_symbol = LRUCache(maxsize=1024)
 
+
+def clear_caches() -> None:
+    """Forget every download kept in memory: the caches never expire, so a long-running process (bkfeed serve) must
+    clear them before loading prices again, or it keeps valuing with the first download's prices."""
+    for cache in (mem_cache_history, mem_cache_currency, mem_cache_symbol):
+        cache.clear()
+
+
 __query_yahoo_url_search = "https://query2.finance.yahoo.com/v1/finance/search"
 
 regex_ticker = re.compile(r"^[a-zA-Z][a-zA-Z][0-9]+")
