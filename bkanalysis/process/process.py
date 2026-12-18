@@ -14,6 +14,8 @@ from bkanalysis.process.process_helper import (
     get_missing_map,
     get_missing_type,
     get_year_to_date,
+    learn_key_mapping,
+    memo_key,
 )
 
 MEMO_MAPPED = "Memo Mapped"
@@ -27,6 +29,10 @@ log = logging.getLogger(__name__)
 
 class Process:
     """Maps each transaction's memo to MemoMapped, Type and SubType using the mapping CSVs.
+
+    MemoMapped: the memo's MemoMapping row if it has one, else the mapping shared by every memo with the same stable key
+    (`process_helper.memo_key`: the memo without its per-transaction references), learned from the MemoMapping rows in
+    memory and never saved.
 
     Two modes:
     - interactive (default): an unknown memo or type is asked at the keyboard, the answer is added to the mappings,
@@ -126,24 +132,29 @@ class Process:
         self.__save_to_csv(self.config["Mapping"], self.map_full_subtype, "path_map_full_subtype")
         self.__save_to_csv(self.config["Mapping"], self.map_master, "path_map_full_master_type")
 
-    @staticmethod
-    def _mapping(memo, mapping):
-        if memo in mapping:
-            return mapping[memo]
-        else:
-            return get_missing_map(memo, mapping)
-
     def map_memo(self, memo_series):
         self.map_simple[MEMO_MAPPED] = self.map_simple[MEMO_MAPPED].str.strip().str.upper()
         self.map_simple[MEMO_SIMPLE] = self.map_simple[MEMO_SIMPLE].str.strip().str.upper()
 
         mapping = pd.Series(self.map_simple[MEMO_MAPPED].values, index=self.map_simple[MEMO_SIMPLE]).to_dict()
+        # Second lookup, by stable key (memo_key): learned from the rows above, in memory, never saved.
+        by_key, ambiguous_keys = learn_key_mapping(mapping)
+
+        def lookup(memo):
+            if memo in mapping:
+                return mapping[memo]
+            key = memo_key(memo)
+            if key in by_key:
+                return by_key[key]
+            if not self.interactive:
+                return self._mapping_unattended(memo, mapping)
+            value = get_missing_map(memo, mapping)
+            if key and key not in ambiguous_keys:
+                by_key[key] = value.strip().upper()  # the answer covers the same key later in this run
+            return value
 
         memo_series_upper = memo_series.str.upper()
-        if self.interactive:
-            memo_mapped = memo_series_upper.map(lambda x: Process._mapping(x, mapping))
-        else:
-            memo_mapped = memo_series_upper.map(lambda x: self._mapping_unattended(x, mapping))
+        memo_mapped = memo_series_upper.map(lookup)
 
         self.map_simple = pd.DataFrame(mapping.items(), columns=[MEMO_SIMPLE, MEMO_MAPPED])
         return memo_mapped

@@ -1,5 +1,6 @@
 import datetime
 import difflib
+import re
 
 
 def get_adjusted_month(dt):
@@ -88,3 +89,35 @@ def get_missing_type(memo, mapping_a, mapping_b):
     mapping_b[memo] = subtype_part
 
     return type_part, subtype_part
+
+
+# A memo's stable key: the memo without the parts that change from one transaction to the next, so that every payment
+# to the same payee shares one key. Removed: any "ATM WITHDRAWAL ..." detail (machine number, date, time), ACH
+# originator IDs ("WEB ID: 1800948598", "PPD ID: ..."), Stripe-style "ST-..." codes, and every word of 6 or more
+# characters that contains a digit (Zelle references "JPM99D5VCA72", payment, ticket and booking numbers). Short
+# numbers (a card's last 4 digits, a store number) stay.
+_KEY_ATM = re.compile(r"^ATM WITHDRAWAL\b.*")
+_KEY_REFERENCES = re.compile(r"\b(?:WEB|PPD|CCD) ID: ?\S+|\bST-\w+|\b(?=\w*\d)\w{6,}\b")
+
+
+def memo_key(memo):
+    """the memo's stable key (see above), upper case; "" for a memo that is nothing but references"""
+    if not isinstance(memo, str):
+        return ""
+    key = _KEY_ATM.sub("ATM WITHDRAWAL", memo.strip().upper())
+    key = _KEY_REFERENCES.sub(" ", key)
+    key = re.sub(r"[#:]", " ", key)
+    return re.sub(" +", " ", key).strip()
+
+
+def learn_key_mapping(mapping):
+    """from the memo mapping {memo: mapped}, the mapping by stable key {key: mapped} for every key whose memos all map
+    to the same value, and the set of keys whose memos disagree (never used)"""
+    values = {}
+    for memo, mapped in mapping.items():
+        key = memo_key(memo)
+        if key and isinstance(mapped, str):
+            values.setdefault(key, set()).add(mapped.strip().upper())
+    agreed = {key: next(iter(v)) for key, v in values.items() if len(v) == 1}
+    ambiguous = {key for key, v in values.items() if len(v) > 1}
+    return agreed, ambiguous
