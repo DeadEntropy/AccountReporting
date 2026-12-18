@@ -74,8 +74,12 @@ def check_plaid_folder(bk_config: configparser.ConfigParser, settings: Settings)
 
 def build(settings: Settings, bk_config: configparser.ConfigParser | None = None) -> BuildResult:
     """Rebuild data_manager.csv and unmapped_memos.csv in DATA_PATH. `bk_config`: bkanalysis' config, already loaded
-    (default: `load_bkanalysis_config`); its [Plaid] folder is checked either way. Raises on any failure, before
-    anything is written."""
+    (default: `load_bkanalysis_config`); its [Plaid] folder is checked either way. Raises on any failure.
+
+    - The fetch lock is held from reading the raw files to the last write, so an older build can't replace the output
+      of a newer one (a fetch arriving meanwhile is refused; the scheduler retries it).
+    - unmapped_memos.csv is written first and data_manager.csv last, each atomically: a failure at any point leaves
+      data_manager.csv as it was (the list may then already be the new build's)."""
     import pandas as pd
 
     from bkanalysis.file_io import write_csv_atomic
@@ -88,15 +92,14 @@ def build(settings: Settings, bk_config: configparser.ConfigParser | None = None
     if not settings.data_path.is_dir():  # a missing mount must not turn into a new, empty folder
         raise BuildError(f"Output folder {settings.data_path} doesn't exist (DATA_PATH)")
 
+    output = settings.data_path / OUTPUT_FILE
+    unmapped_file = settings.data_path / UNMAPPED_FILE
     dm = DataManager(bk_config, interactive=False)
     with raw_files_handler.fetch_lock(settings.plaid_path):
         dm.load_data_from_disk()
-
-    output = settings.data_path / OUTPUT_FILE
-    unmapped_file = settings.data_path / UNMAPPED_FILE
-    unmapped = dm.unmapped if dm.unmapped is not None else pd.DataFrame(columns=UNMAPPED_COLUMNS)
-    dm.to_disk(str(output))
-    write_csv_atomic(unmapped, str(unmapped_file), index=False)
+        unmapped = dm.unmapped if dm.unmapped is not None else pd.DataFrame(columns=UNMAPPED_COLUMNS)
+        write_csv_atomic(unmapped, str(unmapped_file), index=False)
+        dm.to_disk(str(output))
 
     dates = dm.transactions["Date"]
     return BuildResult(
@@ -114,7 +117,7 @@ def describe(result: BuildResult | Exception) -> str:
     from bkfeed.plaid_utils import describe_error
 
     if isinstance(result, Exception):
-        return f"FAILED build: {describe_error(result)} (the previous output is unchanged)"
+        return f"FAILED build: {describe_error(result)} ({OUTPUT_FILE} is unchanged)"
     line = f"ok build: {result.rows} rows to {result.last_date} -> {result.output}"
     if result.unmapped_transactions:
         line += (f"; {result.unmapped_transactions} transaction(s) on {result.unmapped_memos} memo(s) need mapping "

@@ -63,22 +63,40 @@ class TestBuild:
         build.build(settings, lake_config)
         assert pd.read_csv(settings.data_path / "unmapped_memos.csv").empty
 
-    def test_holds_the_fetch_lock_while_reading(self, settings, lake_config, monkeypatch):
+    def test_holds_the_fetch_lock_from_reading_to_the_last_write(self, settings, lake_config, monkeypatch):
         from bkanalysis.managers.data_manager import DataManager
 
-        original = DataManager.load_data_from_disk
         seen = []
 
-        def load(dm):
-            with pytest.raises(raw_files_handler.FetchLockedError):
-                with raw_files_handler.fetch_lock(settings.plaid_path):
-                    pass
-            seen.append(True)
-            original(dm)
+        def locked(step, original):
+            def run(*args, **kwargs):
+                with pytest.raises(raw_files_handler.FetchLockedError):
+                    with raw_files_handler.fetch_lock(settings.plaid_path):
+                        pass
+                seen.append(step)
+                return original(*args, **kwargs)
+            return run
 
-        monkeypatch.setattr(DataManager, "load_data_from_disk", load)
+        monkeypatch.setattr(DataManager, "load_data_from_disk", locked("read", DataManager.load_data_from_disk))
+        monkeypatch.setattr(DataManager, "to_disk", locked("write", DataManager.to_disk))
         build.build(settings, lake_config)
-        assert seen == [True]
+        assert seen == ["read", "write"]
+        with raw_files_handler.fetch_lock(settings.plaid_path):  # released afterwards
+            pass
+
+    def test_a_failed_dataset_write_leaves_the_previous_dataset(self, settings, lake_config, monkeypatch):
+        from bkanalysis.managers.data_manager import DataManager
+
+        (settings.data_path / "data_manager.csv").write_text("previous\n")
+
+        def disk_full(dm, path):
+            raise OSError("No space left on device")
+
+        monkeypatch.setattr(DataManager, "to_disk", disk_full)
+        with pytest.raises(OSError) as failure:
+            build.build(settings, lake_config)
+        assert (settings.data_path / "data_manager.csv").read_text() == "previous\n"
+        assert "(data_manager.csv is unchanged)" in build.describe(failure.value)
 
     def test_refuses_another_environment_folder(self, settings, lake_config):
         with pytest.raises(build.BuildError, match="refusing to build from another folder"):
