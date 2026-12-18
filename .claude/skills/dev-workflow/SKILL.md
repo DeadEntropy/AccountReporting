@@ -57,8 +57,6 @@ gh pr checks <pr> --watch
 
 Use `--watch` without `--fail-fast`, so you see the final state of every check. If a check fails, read the log (`gh run view <run-id> --log-failed`) or the Sonar details, fix the problem on the branch, push, and watch again. Repeat until both are green.
 
-(`test-coverage.yml` targets `main`/`develop`, so it doesn't run on this repo's PRs.)
-
 SonarCloud's quality gate can fail, e.g. on "Duplication on New Code" above 3%. The bot comment links the details. Duplicated blocks can be listed without auth:
 
 ```bash

@@ -2,7 +2,6 @@ from json import JSONDecodeError
 
 import yfinance as yf
 
-# from yahooquery import Ticker
 import pandas as pd
 from cachetools import cached, LRUCache
 import requests
