@@ -22,8 +22,8 @@ class MarketLoader:
     def __init__(self, config=None):
         if config is None:
             self.config = configparser.ConfigParser()
-            if len(self.config.read(ch.source)) != 1:
-                raise OSError(f"no config found in {ch.source}")
+            if len(self.config.read(ch.config_source())) != 1:
+                raise OSError(f"no config found in {ch.config_source()}")
         else:
             self.config = config
 
@@ -39,7 +39,7 @@ class MarketLoader:
                 self.source_map[k] = [SOURCE.NUTMEG]
             if "Nutmeg" not in self.config or "path_activity" not in self.config["Nutmeg"]:
                 raise Exception("Nutmeg.path_activity must be passed in is source_from_nutmeg is enabled.")
-            self.nutmeg_path = self.config["Nutmeg"]["path_activity"]
+            self.nutmeg_path = ch.resolve(self.config["Nutmeg"]["path_activity"])
         self.source_default = SOURCE.YAHOO
 
     def load(self, instruments, ref_currency: str, period: str | dict):
@@ -81,7 +81,7 @@ class MarketLoader:
                 logging.info(f"Getting {period} of data for {symbol} from {SOURCE.FILE}")
                 if len(self.source_map[symbol]) != 2:
                     raise Exception("source is FILE but not path was passed in.")
-                return self.get_history_from_file(self.source_map[symbol][1])
+                return self.get_history_from_file(ch.resolve(self.source_map[symbol][1]))
             elif self.source_map[symbol][0] == SOURCE.HARDCODED:
                 logging.info(f"Getting {period} of data for {symbol} from {SOURCE.HARDCODED}")
                 if len(self.source_map[symbol]) != 3:
@@ -101,7 +101,7 @@ class MarketLoader:
             if len(hist) == 0:
                 raise Exception(
                     f"No Yahoo history found for {symbol}. Check that the symbol is correct. "
-                    + f"Or add a custom source for that symbol in the market config ({ch.source})."
+                    + f"Or add a custom source for that symbol in the market config ({ch.config_source()})."
                 )
             return hist
         raise Exception(f"default source can not be {self.source_default}.")

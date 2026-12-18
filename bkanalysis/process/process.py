@@ -35,17 +35,13 @@ class Process:
 
     @staticmethod
     def __save_to_csv(config, df, key, root="folder_root"):
-        if root in config:
-            path = os.path.join(config[root], config[key])
-        else:
-            path = config[key]
-        df.to_csv(path, index=False)
+        df.to_csv(ch.get_path(config, key, root), index=False)
 
     def __init__(self, config=None):
         if config is None:
             self.config = configparser.ConfigParser()
-            if len(self.config.read(ch.source)) != 1:
-                raise OSError(f"no config found in {ch.source}")
+            if len(self.config.read(ch.config_source())) != 1:
+                raise OSError(f"no config found in {ch.config_source()}")
         else:
             self.config = config
 
@@ -343,10 +339,10 @@ class Process:
     def save(self, df):
         df_copy = df.copy(True)
         df_copy.Date = df_copy.Date.apply(lambda x: x.strftime("%d-%b-%Y"))
-        df_copy.to_csv(self.config["IO"]["path_processed"], index=False)
+        df_copy.to_csv(ch.resolve(self.config["IO"]["path_processed"]), index=False)
 
     def process_save(self):
-        df_raw = pd.read_csv(self.config["IO"]["path_aggregated"], parse_dates=[0])
+        df_raw = pd.read_csv(ch.resolve(self.config["IO"]["path_aggregated"]), parse_dates=[0])
         print(f"Process {df_raw.shape[0]} line(s).")
         df = self.process(df_raw)
         self.save(df)

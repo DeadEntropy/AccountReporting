@@ -9,8 +9,8 @@ class LastUpdate:
     def __init__(self, config=None):
         if config is None:
             self.config = configparser.ConfigParser()
-            if len(self.config.read(ch.source)) != 1:
-                raise OSError(f"no config found in {ch.source}")
+            if len(self.config.read(ch.config_source())) != 1:
+                raise OSError(f"no config found in {ch.config_source()}")
         else:
             self.config = config
 
@@ -23,5 +23,5 @@ class LastUpdate:
         return pd.DataFrame.from_dict(dic_last_update, orient="index", columns=["LastUpdate"])
 
     def last_update_save(self):
-        df_input = pd.read_csv(self.config["IO"]["path_aggregated"])
-        self.last_update(df_input).to_csv(self.config["IO"]["path_last_updated"])
+        df_input = pd.read_csv(ch.resolve(self.config["IO"]["path_aggregated"]))
+        self.last_update(df_input).to_csv(ch.resolve(self.config["IO"]["path_last_updated"]))

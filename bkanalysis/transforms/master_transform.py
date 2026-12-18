@@ -54,8 +54,8 @@ class Loader:
     def __init__(self, config=None, include_market=True, ref_currency="GBP"):
         if config is None:
             self.config = configparser.ConfigParser()
-            if len(self.config.read(ch.source)) != 1:
-                raise OSError(f"no config found in {ch.source}")
+            if len(self.config.read(ch.config_source())) != 1:
+                raise OSError(f"no config found in {ch.config_source()}")
         else:
             self.config = config
 
@@ -193,8 +193,8 @@ class Loader:
 
     @staticmethod
     def get_files(folder_lake, root=None, include_xls=True, include_json=True):
-        print(f"Loading files from {os.path.abspath(folder_lake)}")
         base = folder_lake if root is None else os.path.join(root, folder_lake)
+        print(f"Loading files from {os.path.abspath(base)}")
 
         def find(extension):
             # glob is case-sensitive on Linux but case-insensitive on Windows, so look up
@@ -212,19 +212,8 @@ class Loader:
         return csv_files + xls_files + json_files
 
     def load_all(self, include_xls=True, include_json=True):
-        if "folder_root" in self.config["IO"]:
-            files = self.get_files(
-                self.config["IO"]["folder_lake"],
-                self.config["IO"]["folder_root"],
-                include_xls,
-                include_json,
-            )
-        else:
-            files = self.get_files(
-                self.config["IO"]["folder_lake"],
-                include_xls=include_xls,
-                include_json=include_json,
-            )
+        # [IO] folder_lake, joined to [IO] folder_root if set, then to the data root if relative
+        files = self.get_files(ch.get_path(self.config["IO"], "folder_lake"), include_xls=include_xls, include_json=include_json)
         if len(files) == 0:
             return
         if USE_LEGACY_LOADER:
@@ -242,7 +231,7 @@ class Loader:
     def save(self, df):
         df_copy = df.copy(True)
         df_copy.Date = df_copy.Date.apply(lambda x: x.strftime("%d-%b-%Y"))
-        df_copy.to_csv(self.config["IO"]["path_aggregated"], index=False)
+        df_copy.to_csv(ch.resolve(self.config["IO"]["path_aggregated"]), index=False)
 
     def load_save(self):
         df = self.load_all()

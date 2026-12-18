@@ -21,6 +21,29 @@ Key sections:
 - `[Market]` — instrument-to-source overrides (Yahoo Finance, file, hardcoded, Nutmeg) and instruments to preload.
 - One section per institution (e.g. `[Barclays]`, `[Revolut]`, `[Citi]`, `[Fidelity]`...) describing the expected columns and account metadata. Around 25 institution formats are supported (see `bkanalysis/transforms/account_transforms/`).
 
+### Data root (`BK_DATA_ROOT`)
+
+When the environment variable `BK_DATA_ROOT` is set, every **relative** path in the configuration is relative to it, and so is the default location of the configuration itself (`<root>/config/config.ini`). One `config.ini` written with relative paths then works on every machine and in every container, each process only setting where the data is:
+
+```ini
+[IO]
+folder_lake = input/statements
+[Mapping]
+path_map = input/mapping/MemoMapping.csv
+```
+
+Absolute paths are used as written, and without `BK_DATA_ROOT` nothing changes (relative paths are relative to the working directory). This covers `[IO] folder_lake` and the `[Mapping]` paths (after joining their section's `folder_root`, if any), the other `[IO]` paths (`path_aggregated`, `path_processed`, `path_last_updated`, which don't use `folder_root`), `[Nutmeg] path_activity`, the `FILE` sources of `[Market] source_map` and `[Plaid] folder`.
+
+A data root holds `input/`, `config/` and `output/`. To make a disposable copy for development or tests:
+
+```bash
+python -m bkanalysis.clone <data root> <new folder>      # then run with BK_DATA_ROOT=<new folder>
+```
+
+It copies those three folders and nothing else, only reads the source, and refuses a target that overlaps the source or isn't empty (`--replace` replaces an earlier clone, never another folder).
+
+The copy is only isolated from the source if the cloned `config.ini` uses relative paths that stay inside the root (no absolute paths, no `..`): the tool warns about any that don't. It also refuses links inside the source that point outside it or loop back, and reports, without touching, folders left by an interrupted run (`.<name>.old-…`, `.<name>.partial-…`).
+
 ## How the pipeline works
 
 1. **Load** — `transforms.master_transform.Loader` scans the data lake folder and dispatches each file to the institution-specific transform that recognises its columns; everything is normalised to a common schema (`Date, Account, Amount, Subcategory, Memo, Currency, AccountType, SourceFile`). When the config has a `[Plaid]` section, `DataManager` also loads the raw Plaid files (see below) and adds, per account, only the transactions dated after its last statement row: the statements stay the source of truth.

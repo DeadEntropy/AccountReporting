@@ -63,8 +63,8 @@ class DataManager:
     def _load_config(self, config=None):
         if config is None:
             self.config = configparser.ConfigParser()
-            if len(self.config.read(config_helper.source)) != 1:
-                raise OSError(f"no config found in {config_helper.source}")
+            if len(self.config.read(config_helper.config_source())) != 1:
+                raise OSError(f"no config found in {config_helper.config_source()}")
         else:
             self.config = config
 
