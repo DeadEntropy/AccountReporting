@@ -24,13 +24,13 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - name: Set up uv
-        uses: astral-sh/setup-uv@v6
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           enable-cache: true                    # downloaded packages, kept between runs
           cache-dependency-glob: setup.py       # the dependency list: a new cache when it changes
       - name: Install dependencies
         run: |
-          uv pip install --system flake8
+          uv pip install --system --no-build flake8
       - name: Lint with flake8
         run: |
           # stop the build if there are Python syntax errors or undefined names
@@ -39,7 +39,9 @@ jobs:
           flake8 . --count --exit-zero --max-complexity=10 --max-line-length=127 --statistics
       - name: Install package
         run: |
-          uv pip install --system -e .[test]  # uv: same packages as pip, installed several times faster
+          # uv: same packages as pip, installed several times faster. --no-build: dependencies only as ready-built
+          # wheels, so no package's setup script runs (this repo's own package is still installed)
+          uv pip install --system --no-build -e .[test]
       - name: Test with pytest
         run: |
           pytest
