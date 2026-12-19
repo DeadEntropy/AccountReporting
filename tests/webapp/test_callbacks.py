@@ -1,8 +1,8 @@
 import unittest
 from datetime import datetime
 
-from callbacks import get_flow_range, get_value_dates, previous_month, reconcile_category, resolve_row_index
-from src import defaults
+from bkwebapp.callbacks import get_flow_range, get_value_dates, previous_month, reconcile_category, resolve_row_index
+from bkwebapp import defaults
 
 
 class TestCallbacks(unittest.TestCase):

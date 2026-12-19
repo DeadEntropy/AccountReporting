@@ -1,12 +1,15 @@
 # callbacks.py
 from datetime import datetime
+
+import pandas as pd
+import plotly.graph_objects as go
 from dash import Input, Output, State, exceptions
 
-from bkanalysis.salary import Salary, SalaryLegacy
 from bkanalysis.managers import TransformationManager, FigureManager
 
-from src import defaults
-import tabs
+from bkwebapp import defaults
+from bkwebapp import tabs
+from bkwebapp.salary_settings import SalarySettings, build_salary
 
 
 HOW = "both"  # default value for how to get the spending data
@@ -70,7 +73,7 @@ def register_callbacks(
     app,
     transformation_manager: TransformationManager,
     figure_manager: FigureManager,
-    base_salary,
+    salary_settings: SalarySettings,
     categories_by_year=None,
 ):
     """registers the callbacks of the dash app, and returns them keyed by name for profiling/tests"""
@@ -138,33 +141,10 @@ def register_callbacks(
     def prepare_salary(selected_year, date_range):
         """Prepare the salary object for the selected year (cached per year)."""
         if selected_year not in salary_cache:
-            salary_cache[selected_year] = build_salary(selected_year, date_range)
-        return salary_cache[selected_year]
-
-    def build_salary(selected_year, date_range):
-        """Build the salary object for the selected year."""
-
-        if defaults.USE_LEGACY_SALARY_CLASS:
-            return SalaryLegacy(
-                transformation_manager,
-                date_range[1].year,
-                datetime(selected_year - 1, 1, 1),
-                base_salary[selected_year],
-                defaults.DEFAULT_PAYROLLS_1.copy(),
-                defaults.BASE_PAYROLL_1,
-                None,
-                defaults.DEFAULT_PAYROLLS_2.copy(),
-                defaults.BASE_PAYROLL_2,
-                defaults.EXCLUDE_DEFAULT.copy(),
+            salary_cache[selected_year] = build_salary(
+                salary_settings, transformation_manager, date_range[1].year, defaults.USE_LEGACY_SALARY_CLASS
             )
-
-        return Salary(
-            transformation_manager,
-            date_range[1].year,
-            datetime(selected_year - 1, 1, 1),
-            defaults.SALARY_CONFIG,
-            defaults.EXCLUDE_DEFAULT.copy(),
-        )
+        return salary_cache[selected_year]
 
     def prepare_categories(selected_year):
         """Category options for the selected year (cached per year)."""
@@ -206,16 +186,25 @@ def register_callbacks(
         df_total_spend = df_total_flow[~df_total_flow.FullType.isin(defaults.INCOME_TYPES)]
         total_spend = df_total_spend.Value.sum()
 
+        if not category:
+            # No category of the year passes THRESHOLD (reconcile_category gave None): the spending overview still
+            # renders, with an empty category section.
+            empty = pd.DataFrame(columns=["MemoMapped", "Value"])
+            return tabs.get_tab_2(total_spend, 0.0, "No category", go.Figure(), fig_spend_brkdn, empty)
+
         # Category names come from the data and may themselves contain ": ", so only the first
         # separator delimits the key.
         category_key, category_value = category.split(": ", 1)
         category_dict = {f"Full{category_key}": category_value}
         label = "MemoMapped"
 
-        df_category_brkdn = figure_manager.get_category_breakdown(category_dict, label, 10, flow_range, None, how=HOW)
+        # The card shows the whole category; the table only its 10 largest items.
+        df_category_all = figure_manager.get_category_breakdown(category_dict, label, None, flow_range, None, how=HOW)
+        category_spend = df_category_all.iloc[:, 1].sum()
+        df_category_brkdn = df_category_all.head(10)
         fig_category_brkdn = figure_manager.get_figure_bar(category_dict, label, None, flow_range, how=HOW)
 
-        return tabs.get_tab_2(total_spend, category_value, fig_category_brkdn, fig_spend_brkdn, df_category_brkdn)
+        return tabs.get_tab_2(total_spend, category_spend, category_value, fig_category_brkdn, fig_spend_brkdn, df_category_brkdn)
 
     @app.callback(
         Output("tab3", "children"),

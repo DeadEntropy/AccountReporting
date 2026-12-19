@@ -316,8 +316,11 @@ class FigureManager:
             cum_coverage = cumulative_sum[cumulative_sum <= total_sum * target_coverage]
             if len(cum_coverage) > max_count:
                 top_n = cum_coverage.index[max_count - 1]
-            else:
+            elif len(cum_coverage) > 0:
                 top_n = cum_coverage.index[-1]
+            else:
+                # the largest category alone covers more than target_coverage: show it on its own
+                top_n = category_totals_sorted.index[0]
 
             # Get the top categories
             top_categories = category_totals_sorted.loc[:top_n].index
@@ -419,18 +422,20 @@ class FigureManager:
     def get_asset_plot(self, df, asset):
         """plot asset information: Quantity, Unit Price, Total Value"""
 
-        fig = make_subplots(rows=1, cols=2, specs=[[{"secondary_y": True}, {"secondary_y": True}]], horizontal_spacing=0.15)
+        # spacing 0.22: the price axis title (right of the first plot) and the value axis title (left of the second)
+        # share the gap between the plots; at 0.15 they overlap
+        fig = make_subplots(rows=1, cols=2, specs=[[{"secondary_y": True}, {"secondary_y": True}]], horizontal_spacing=0.22)
 
         if asset not in df.index:
             return fig
 
-        fig.append_trace(go.Scatter(x=df.loc[asset].index, y=df.loc[asset].Quantity_cumsum, name="Asset Quantity"), row=1, col=1)
+        fig.add_trace(go.Scatter(x=df.loc[asset].index, y=df.loc[asset].Quantity_cumsum, name="Asset Quantity"), row=1, col=1)
 
         fig.add_trace(
             go.Scatter(x=df.loc[asset].index, y=df.loc[asset].AssetPriceInRefCurrency, name="Asset Price"), secondary_y=True, row=1, col=1
         )
 
-        fig.append_trace(go.Scatter(x=df.loc[asset].index, y=df.loc[asset].Value, name="Total Asset Value"), row=1, col=2)
+        fig.add_trace(go.Scatter(x=df.loc[asset].index, y=df.loc[asset].Value, name="Total Asset Value"), row=1, col=2)
 
         fig.update_layout(
             title=f"{asset} Investment Evolution",
@@ -440,6 +445,7 @@ class FigureManager:
             ),
             yaxis2=dict(
                 title=dict(text="Asset Unit Price (USD)"),
+                tickmode="auto",  # plotly.js 4 syncs a secondary axis' ticks to the primary's by default: odd values
             ),
             yaxis3=dict(
                 title=dict(text="Total Value (USD)"),
@@ -478,7 +484,10 @@ class FigureManager:
 
         df_cap_excl_ccy["Return"] = (df_cap_excl_ccy["EndPrice"] - df_cap_excl_ccy["StartPrice"]) / df_cap_excl_ccy["StartPrice"]
 
-        df_out = df_cap_excl_ccy.iloc[: cum_coverage.index[-1]].set_index("AssetMapped")[["StartValue", "CapitalGain", "Return"]]
+        # the assets within target_coverage (positions 0..last, so last + 1 rows); empty coverage: the largest asset
+        # alone is above target_coverage (e.g. a single asset), show it
+        rows_shown = cum_coverage.index[-1] + 1 if len(cum_coverage) > 0 else 1
+        df_out = df_cap_excl_ccy.iloc[:rows_shown].set_index("AssetMapped")[["StartValue", "CapitalGain", "Return"]]
         df_total = pd.DataFrame(
             columns=["AssetMapped", "StartValue", "CapitalGain", "Return"],
             data=[

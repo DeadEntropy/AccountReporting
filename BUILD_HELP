@@ -8,3 +8,11 @@ docker run --rm account_reporting_pipeline --help
 docker tag account_reporting_pipeline deadentropy/account_reporting_pipeline:latest
 docker login
 docker push deadentropy/account_reporting_pipeline:latest
+
+# Dashboard image (bkwebapp + bkanalysis), from the repo root. Uses Dockerfile.webapp.dockerignore (BuildKit).
+docker build --no-cache -f Dockerfile.webapp -t account_reporting_ui .
+docker tag account_reporting_ui deadentropy/account_reporting_ui:latest
+docker tag account_reporting_ui deadentropy/account_reporting_ui:$(git rev-parse --short HEAD)   # to roll back
+docker login
+docker push deadentropy/account_reporting_ui:latest
+docker push deadentropy/account_reporting_ui:$(git rev-parse --short HEAD)

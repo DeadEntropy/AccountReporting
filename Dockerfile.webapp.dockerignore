@@ -1,0 +1,18 @@
+# Used for `docker build -f Dockerfile.webapp .` (BuildKit reads <Dockerfile>.dockerignore next to the Dockerfile).
+# Allow-list: the build context holds only what Dockerfile.webapp installs. Everything else (tests, notebooks, docs,
+# local config, *.ini, *.csv, .env, data, .venv, .git) never reaches the Docker daemon.
+*
+!setup.py
+!bkanalysis/
+!bkwebapp/
+
+# Within the allowed folders
+**/__pycache__
+**/*.pyc
+**/*.ini
+**/*.csv
+**/*.json
+**/*.ipynb
+**/.env*
+**/*.md
+**/*.prof
