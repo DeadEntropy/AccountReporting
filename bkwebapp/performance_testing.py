@@ -4,16 +4,15 @@ from datetime import datetime
 
 import cProfile
 
-# Importing app runs initialize_managers, which is what the profiled callbacks read from.
-# register_callbacks returns its callbacks keyed by name: they are closures over the managers and
-# are not importable from app's module scope.
-import app
+from bkwebapp.app import create_app
 
 
 def run_server():
     """Code to profile goes here"""
-
-    app.callbacks["update_tab_2"](2024, "SubType: Grocery")
+    # create_app runs initialize_managers, which is what the profiled callbacks read from. register_callbacks returns
+    # its callbacks keyed by name: they are closures over the managers.
+    _, callbacks = create_app()
+    callbacks["update_tab_2"](2024, "SubType: Grocery")
 
 
 def run_app_with_profiling():

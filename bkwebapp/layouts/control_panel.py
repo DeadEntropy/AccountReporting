@@ -1,7 +1,7 @@
 # control_panel.py
 import dash_bootstrap_components as dbc
 from dash import dcc, html
-from src import defaults
+from bkwebapp import defaults
 
 
 def get_control_panel(default_year, categories, default_category):

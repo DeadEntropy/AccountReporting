@@ -1,8 +1,11 @@
 import unittest
+
+import pytest
 from datetime import datetime
-import app_initialisation, callbacks
+from bkwebapp import app_initialisation
 
 
+@pytest.mark.integration  # reads the real data: see conftest.py
 class TestCore(unittest.TestCase):
     def test_initialize_managers(self):
         """Test the initialization of managers."""
