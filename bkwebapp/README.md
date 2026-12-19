@@ -69,11 +69,13 @@ The image `deadentropy/account_reporting_ui` is built from the repo root with `D
 
 ```bash
 docker build -f Dockerfile.webapp -t account_reporting_ui .
-docker run -p 8050:8050 --read-only --tmpfs /tmp \
+docker run -p 127.0.0.1:8050:8050 --read-only --tmpfs /tmp \
   -v /path/to/root/config:/finance/config:ro -v /path/to/root/output:/finance/output:ro account_reporting_ui
 ```
 
-`BK_DATA_ROOT=/finance` and `DATA_PATH=/finance/output` are the image's defaults.
+`BK_DATA_ROOT=/finance` and `DATA_PATH=/finance/output` are the image's defaults. The dashboard has no
+authentication: publish the port on loopback as above, or behind an authenticating reverse proxy, never on all
+interfaces.
 
 ## Tests
 

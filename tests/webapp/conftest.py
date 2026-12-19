@@ -16,9 +16,10 @@ def _missing_data():
     """Why the real data isn't available, or None when it is."""
     if not os.path.isfile(ch.config_source()):
         return f"no config at {os.path.abspath(ch.config_source())}"
-    data_manager_csv = os.path.join(os.getenv("DATA_PATH", "/data"), "data_manager.csv")
-    if not os.path.isfile(data_manager_csv):
-        return f"no data at {os.path.abspath(data_manager_csv)}"
+    data_path = os.getenv("DATA_PATH", "/data")
+    for name in ("data_manager.csv", "data_market.csv"):  # both read by initialize_managers
+        if not os.path.isfile(os.path.join(data_path, name)):
+            return f"no {name} in {os.path.abspath(data_path)}"
     return None
 
 
