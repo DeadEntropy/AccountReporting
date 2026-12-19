@@ -297,13 +297,10 @@ def get_tab_1(
     )
 
 
-def get_tab_2(total_spend, category, fig_category_brkdn, fig_spend_brkdn, df_category_brkdn):
-    """Returns the layout of the second tab"""
+def get_tab_2(total_spend, category_spend, category, fig_category_brkdn, fig_spend_brkdn, df_category_brkdn):
+    """Returns the layout of the second tab. category_spend is the whole category's total: df_category_brkdn
+    holds only its largest items."""
 
-    # FigureManager.get_category_breakdown always returns [label, "Value"], including on its empty
-    # early returns, so address both columns positionally like the DataTable below does.
-    value_column = df_category_brkdn.columns[1]
-    category_spend = df_category_brkdn[value_column].sum()
     # Spending arrives as a negative flow, so get_color already renders a large spend red. Its
     # threshold is the band around zero that counts as neutral, not a sign convention.
     category_spend_color = get_color(category_spend, threshold=50)
