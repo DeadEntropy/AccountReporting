@@ -41,7 +41,7 @@ pillow==12.3.0
 platformdirs==4.3.6
 plotly>=6.1.2,<7
 protobuf==7.35.1
-pylint==3.3.3
+pylint==4.0.9
 pyparsing==3.2.0
 python-dateutil==2.9.0.post0
 pytz==2024.2
