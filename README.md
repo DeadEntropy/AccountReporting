@@ -2,7 +2,7 @@
 
 A Python package to aggregate personal bank, brokerage, pension and crypto account data from heterogeneous CSV exports, harmonize it into a single transaction format, enrich it with market prices, and produce statistics and interactive plots to monitor a personal financial situation.
 
-It is the engine behind [AccountReportingWebapp](https://github.com/DeadEntropy/AccountReportingWebapp), a Dash dashboard, and can also be used directly from notebooks (see `notebooks/`).
+It is the engine behind `bkwebapp`, the Dash dashboard in this repo (see [bkwebapp/README.md](bkwebapp/README.md)), and can also be used directly from notebooks (see `notebooks/`).
 
 ## Installation
 
@@ -10,8 +10,8 @@ It is the engine behind [AccountReportingWebapp](https://github.com/DeadEntropy/
 pip install git+https://github.com/DeadEntropy/AccountReporting
 ```
 
-Dependencies are listed once, in `setup.py`. Extras: `[feed]` for `bkfeed` (Plaid), `[test]` for the test suite (includes `[feed]`;
-`pip install -e .[test]`, as CI does), `[notebook]` for plotly figures in Jupyter.
+Dependencies are listed once, in `setup.py`. Extras: `[feed]` for `bkfeed` (Plaid), `[webapp]` for `bkwebapp` (Dash), `[test]`
+for the test suite (includes `[feed]` and `[webapp]`; `pip install -e .[test]`, as CI does), `[notebook]` for plotly figures in Jupyter.
 
 ## Configuration
 
@@ -91,6 +91,25 @@ Both `DataManager` and `MarketManager` support `to_disk()` / `load_pregenerated_
 ## Live bank feed (`bkfeed`)
 
 `bkfeed/` is a separate top-level package that pulls transactions from Plaid (transactions product only, read-only) on a schedule and stores the raw responses as append-only files; it is the only part that holds Plaid credentials, and `bkanalysis` never imports it. Its commands (`fetch`, `status`, `reauth`, `refresh`, `build`, `serve`), configuration and container setup are described in [bkfeed/DESIGN.md](bkfeed/DESIGN.md). `bkfeed build` (and `refresh`, when `[bkfeed] build = true`) runs the unattended `DataManager` on the statements and the raw Plaid files and writes `data_manager.csv` plus `unmapped_memos.csv`, the memos still to map in the next interactive run, then the prices up to today (`data_market.csv`, through Yahoo Finance), which the dashboard needs to value anything after the previous price file's last date. Install with `pip install .[feed]`.
+
+## Dashboard (`bkwebapp`)
+
+`bkwebapp/` is the Dash dashboard over the files the pipeline writes (`data_manager.csv`, `data_market.csv`): wealth,
+spending, capital gain and saving rate by year. It was the separate repo AccountReportingWebapp, merged here with its
+history (`git log --follow bkwebapp/…`; its tag `v1.0.0` is `webapp-v1.0.0`). Run it with `bkwebapp` after
+`pip install .[webapp]`; it's deployed as the `deadentropy/account_reporting_ui` image, built from `Dockerfile.webapp`.
+See [bkwebapp/README.md](bkwebapp/README.md).
+
+## Docker images
+
+Two images are built from this repo, both from the repo root and both code-only (config, secrets and data are mounted):
+
+| Image | Dockerfile | Contents |
+|---|---|---|
+| `deadentropy/account_reporting_pipeline` | `Dockerfile` (+ `.dockerignore`) | `bkfeed` + `bkanalysis` |
+| `deadentropy/account_reporting_ui` | `Dockerfile.webapp` (+ `Dockerfile.webapp.dockerignore`) | `bkwebapp` + `bkanalysis` |
+
+Commands in [BUILD_HELP](BUILD_HELP).
 
 ## Tests
 
