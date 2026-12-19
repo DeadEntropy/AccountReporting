@@ -55,7 +55,7 @@ tomlkit==0.13.2
 tqdm==4.67.1
 typing_extensions==4.12.2
 tzdata==2024.2
-urllib3==2.7.0
+urllib3==2.8.0
 webencodings==0.5.1
 websockets==17.0.1
 Werkzeug==3.0.6
