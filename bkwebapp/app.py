@@ -6,12 +6,12 @@ import dash_bootstrap_components as dbc
 import plotly.io as pio
 from dash import Dash, dcc, html
 
-from bkwebapp.app_initialisation import initialize_managers
+from bkwebapp.app_initialisation import initialize_managers, read_config
 from bkwebapp.callbacks import get_categories_for_year, reconcile_category, register_callbacks
 from bkwebapp.layouts.control_panel import get_control_panel
 from bkwebapp.layouts.tabs_container import get_tabs
 from bkwebapp.layouts.title import get_title
-from bkwebapp import defaults
+from bkwebapp import defaults, salary_settings
 
 # Read at startup rather than hardcoded: a module-level False makes every branch below dead code,
 # and flipping the theme should not need a source edit and a rebuild.
@@ -27,9 +27,12 @@ def create_app():
     """Load the data, build the Dash app and register its callbacks. Returns (app, callbacks): callbacks are keyed by
     name (see register_callbacks), for profiling and tests."""
     default_year = datetime.today().year
-    base_salary = {**{y: None for y in defaults.YEARS}, **{2024: defaults.BASE_SALARY_1}}
+    config = read_config()
+    settings = salary_settings.from_config(config)
+    if not settings.employers:
+        print(f"No [{salary_settings.SECTION}] employers in the config: every payroll counts as Other Payrolls.")
 
-    _, _, transformation_manager, figure_manager = initialize_managers(REF_CURRENCY)
+    _, _, transformation_manager, figure_manager = initialize_managers(REF_CURRENCY, config)
 
     # Only the default year is computed here, to render the initial layout. update_category_options in
     # callbacks.py recomputes the list whenever the year changes, and reuses this one via its cache.
@@ -62,7 +65,7 @@ def create_app():
         style={"padding": "10px", "position": "relative"},  # Added relative position
     )
 
-    callbacks = register_callbacks(app, transformation_manager, figure_manager, base_salary, {default_year: categories})
+    callbacks = register_callbacks(app, transformation_manager, figure_manager, settings, {default_year: categories})
     return app, callbacks
 
 

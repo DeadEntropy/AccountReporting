@@ -1,6 +1,7 @@
 """Smoke test: build the whole dashboard over a small synthetic data set and run every callback, as the browser does
 on load and on each tab. Catches breakage from Dash, pandas or plotly upgrades without the real data."""
 
+import configparser
 from datetime import datetime
 
 import numpy as np
@@ -15,11 +16,14 @@ from bkwebapp import defaults, tabs
 YEAR = datetime.today().year
 COLUMNS = ["Account", "Asset", "Quantity", "MemoMapped", "Type", "SubType", "FullType", "FullSubType", "MasterType",
            "FullMasterType", "AccountType", "FacingAccount", "Memo", "MemoSimple", "Subcategory", "SourceFile"]
+PAYROLL, BASE_SALARY = "ACME PAYROLL", 10000.0
+SALARY_SECTION = {"employers": f'{{"ACME": {{"base_salary": {BASE_SALARY}, "payrolls": ["{PAYROLL}"]}}}}'}
 
 
-def _row(date, account, asset, quantity, memo, full_type, sub_type, master_type, account_type="current"):
+def _row(date, account, asset, quantity, memo, full_type, sub_type, master_type, account_type="current", type_code=None):
+    # Type is a short code in the real data ("S" for salary, which is what bkanalysis.salary selects on)
     return {"Date": date, "Account": account, "Asset": asset, "Quantity": quantity, "MemoMapped": memo,
-            "Type": full_type, "SubType": sub_type, "FullType": full_type, "FullSubType": sub_type,
+            "Type": type_code or full_type, "SubType": sub_type, "FullType": full_type, "FullSubType": sub_type,
             "MasterType": master_type, "FullMasterType": master_type, "AccountType": account_type, "FacingAccount": "",
             "Memo": memo, "MemoSimple": memo, "Subcategory": "", "SourceFile": "synthetic.csv"}
 
@@ -28,9 +32,10 @@ def _transactions():
     rows = [_row(pd.Timestamp(YEAR - 2, 12, 31), "Brokerage", "VTI", 10.0, "BUY VTI", "Equity Purchase", "Equity",
                  "Capital", "liquid")]
     for month in pd.date_range(f"{YEAR - 1}-01-01", f"{YEAR}-12-01", freq="MS"):
-        payroll, base = defaults.DEFAULT_PAYROLLS_1[0], defaults.BASE_SALARY_1
+        payroll, base = PAYROLL, BASE_SALARY
         rows += [
-            _row(month + pd.Timedelta(days=14), "Checking", "USD", base * 0.7, payroll, "Salary", "Salary", "Income"),
+            _row(month + pd.Timedelta(days=14), "Checking", "USD", base * 0.7, payroll, "Salary", "Salary", "Income",
+                 type_code="S"),
             _row(month + pd.Timedelta(days=2), "Checking", "USD", -2000.0, "LANDLORD", "Rent", "Rent", "Living"),
             _row(month + pd.Timedelta(days=5), "Checking", "USD", -150.0, "COSTCO", "Food", "Grocery", "Living"),
             _row(month + pd.Timedelta(days=9), "Checking", "USD", -60.0, "PUBLIX", "Food", "Grocery", "Living"),
@@ -59,7 +64,13 @@ def _prices(transactions):
 
 @pytest.fixture
 def dashboard(config, monkeypatch):
-    def initialize_managers(ref_currency):
+    def read_config():
+        app_config = configparser.ConfigParser()
+        app_config.read_dict({"Salary": SALARY_SECTION})
+        return app_config
+
+    def initialize_managers(ref_currency, app_config=None):
+        assert app_config is not None and app_config.has_section("Salary")  # create_app passes the config it read
         dm = DataManager(config)
         dm.transactions = _transactions()
         mm = MarketManager(ref_currency=ref_currency, config=config)
@@ -68,6 +79,7 @@ def dashboard(config, monkeypatch):
         tm = TransformationManager(dm, mm)
         return dm, mm, tm, FigureManager(tm)
 
+    monkeypatch.setattr(webapp, "read_config", read_config)
     monkeypatch.setattr(webapp, "initialize_managers", initialize_managers)
     return webapp.create_app()
 

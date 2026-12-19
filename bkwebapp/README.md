@@ -31,8 +31,9 @@ yahoo finance / files   ──> bkanalysis MarketManager      ──> data_marke
 - `callbacks.py` — Dash callbacks that update each tab when the year/category selection changes.
 - `tabs.py` — layout of the content of each tab.
 - `layouts/` — title, control panel and tab container layout.
-- `defaults.py` — user-specific settings: year range, salary/payroll configuration, income types, default category.
-- `config.ini` — the `bkanalysis` configuration (account formats, mappings, market sources): the data root's, mounted at runtime, never in the image.
+- `defaults.py` — display settings: year range, income types, default category, which salary class to use.
+- `salary_settings.py` — reads the salary settings (which payroll labels belong to which employer) from the `[Salary]` section of `config.ini`; they are personal, so they are never in the code.
+- `config.ini` — the `bkanalysis` configuration (account formats, mappings, market sources) and the dashboard's `[Salary]` section: the data root's, mounted at runtime, never in the image.
 
 ### Generating the input data
 
@@ -90,5 +91,13 @@ BK_DATA_ROOT=/path/to/root DATA_PATH=/path/to/root/output pytest tests/webapp
 ## Configuration notes
 
 - The reporting currency is set in `app.py` (`REF_CURRENCY = "USD"`).
-- The salary/payroll definitions live in `defaults.py` and must be kept up to date; the year range follows the clock.
+- The salary groups live in the `[Salary]` section of `config.ini` and must be kept up to date when an employer or a
+  payroll label changes; the year range follows the clock. Without the section every payroll is counted under
+  "Other Payrolls". Values are Python literals (the format is documented in `salary_settings.py`):
+
+  ```ini
+  [Salary]
+  employers = {"EMPLOYER_A": {"base_salary": None, "payrolls": ["EMPLOYER A PAYROLL"]}}
+  exclude = []
+  ```
 - `USE_DARK_MODE=1` switches to the dark theme.

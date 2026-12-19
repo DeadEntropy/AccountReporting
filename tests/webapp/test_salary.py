@@ -1,152 +1,57 @@
+"""Salary figures over the real data, with the real [Salary] section of config.ini (both are private, so these tests
+are skipped without them). The checks are about consistency: the totals of the real data are not written down here."""
+
 import unittest
+from datetime import datetime
 
 import pytest
-from datetime import datetime
-from bkanalysis.salary import Salary, SalaryLegacy
-from bkwebapp import app_initialisation
-from bkwebapp import defaults
 
-BASE_SALARY = {**{y: None for y in defaults.YEARS}, **{2024: defaults.BASE_SALARY_1}}
-
-SALARY_CONFIG = {
-    "EMPLOYER_A": {
-        "base_salary": 10000,
-        "payrolls": [
-            "EMPLOYER A PAYROLL",
-            "EMPLOYER A PAYROLL 2",
-            "EMPLOYER A PAYROLL 3",
-            "EMPLOYER A PAYROLL 4",
-        ],
-    },
-    "EMPLOYER_C": {
-        "base_salary": None,
-        "payrolls": ["EMPLOYER C SALARY", "EMPLOYER C BONUS"],
-    },
-}
-
-
-SALARY_CONFIG_2 = {
-    "EMPLOYER_A": {
-        "base_salary": 10000,
-        "payrolls": [
-            "EMPLOYER A PAYROLL",
-            "EMPLOYER A PAYROLL 2",
-            "EMPLOYER A PAYROLL 3",
-            "EMPLOYER A PAYROLL 4",
-        ],
-    },
-    "EMPLOYER_B": {
-        "base_salary": None,
-        "payrolls": ["EMPLOYER B PAYROLL"],
-    },
-    "EMPLOYER_C": {
-        "base_salary": None,
-        "payrolls": ["EMPLOYER C SALARY", "EMPLOYER C BONUS"],
-    },
-}
+from bkwebapp import app_initialisation, salary_settings
+from bkwebapp.salary_settings import build_salary
 
 
 @pytest.mark.integration  # reads the real data: see conftest.py
 class TestSalary(unittest.TestCase):
 
+    @classmethod
+    def setUpClass(cls):
+        config = app_initialisation.read_config()
+        cls.settings = salary_settings.from_config(config)
+        if not cls.settings.employers:
+            raise unittest.SkipTest("no [Salary] employers in the config")
+        _, _, cls.transformation_manager, _ = app_initialisation.initialize_managers("USD", config)
+
     def test_salary_legacy(self):
-        """Test the Legacy Salary class."""
-        selected_year, transformation_manager, date_range = TestSalary._prepare_inputs_2024()
+        """The Legacy Salary class, as the app builds it."""
+        self.assert_salary(2024, build_salary(self.settings, self.transformation_manager, 2024, legacy=True))
 
-        salary = SalaryLegacy(
-            transformation_manager,
-            date_range[1].year,
-            datetime(selected_year - 1, 1, 1),
-            BASE_SALARY[selected_year],
-            defaults.DEFAULT_PAYROLLS_1.copy(),
-            defaults.BASE_PAYROLL_1,
-            None,
-            defaults.DEFAULT_PAYROLLS_2.copy(),
-            defaults.BASE_PAYROLL_2,
-            defaults.EXCLUDE_DEFAULT.copy(),
+    def test_salary_2024(self):
+        self.assert_salary(2024, build_salary(self.settings, self.transformation_manager, 2024))
+
+    def test_salary_2025(self):
+        self.assert_salary(2025, build_salary(self.settings, self.transformation_manager, 2025))
+
+    def test_salary_comparison(self):
+        """The new Salary class agrees with the legacy one when given the same two employers and base salary."""
+        first, second = self.settings.legacy_pair()
+        employers = {
+            first: {**self.settings.employers[first], "base_salary": self.settings.legacy_base_salary.get(2024)},
+            second: {**self.settings.employers[second], "base_salary": None},
+        }
+        salary_legacy = build_salary(self.settings, self.transformation_manager, 2024, legacy=True)
+        salary = build_salary(salary_settings.SalarySettings(employers=employers, exclude=self.settings.exclude),
+                              self.transformation_manager, 2024)
+
+        self.assertEqual(salary.anchor_date, salary_legacy.anchor_date, msg="anchor_date should be equal to the provided date.")
+        self.assertAlmostEqual(salary.actual_salary, salary_legacy.actual_salary, delta=0.01, msg="actual_salary should be equal to the expected value.")
+        self.assertAlmostEqual(salary.outstanding_salary, salary_legacy.outstanding_salary, delta=0.01, msg="outstanding_salary should be equal to the expected value.")
+        self.assertAlmostEqual(salary.total_received_salary, salary_legacy.total_received_salary, delta=0.01, msg="total_received_salary should be equal to the expected value.")
+        self.assertAlmostEqual(
+            salary.total_received_salary_from_previous_year,
+            salary_legacy.total_received_salary_from_previous_year,
+            delta=0.01,
+            msg="total_received_salary_from_previous_year should be equal to the expected value.",
         )
-
-        self.assert_salary(selected_year, salary)
-
-    def test_salary_1_2024(self):
-        """Test the Salary class."""
-        selected_year, transformation_manager, date_range = TestSalary._prepare_inputs_2024()
-
-        salary = Salary(
-            transformation_manager,
-            date_range[1].year,
-            datetime(selected_year - 1, 1, 1),
-            SALARY_CONFIG,
-            defaults.EXCLUDE_DEFAULT.copy(),
-        )
-
-        self.assert_salary(selected_year, salary)
-
-    def test_salary_2_2024(self):
-        """Test the Salary class."""
-        selected_year, transformation_manager, date_range = TestSalary._prepare_inputs_2024()
-
-        salary = Salary(
-            transformation_manager,
-            date_range[1].year,
-            datetime(selected_year - 1, 1, 1),
-            SALARY_CONFIG_2,
-            defaults.EXCLUDE_DEFAULT.copy(),
-        )
-
-        self.assert_salary(selected_year, salary)
-
-    def test_salary_1_2025(self):
-        """Test the Salary class."""
-        selected_year, transformation_manager, date_range = TestSalary._prepare_inputs_2025()
-
-        salary = Salary(
-            transformation_manager,
-            date_range[1].year,
-            datetime(selected_year - 1, 1, 1),
-            SALARY_CONFIG,
-            defaults.EXCLUDE_DEFAULT.copy(),
-        )
-
-        self.assert_salary(selected_year, salary)
-
-    def test_salary_2_2025(self):
-        """Test the Salary class."""
-        selected_year, transformation_manager, date_range = TestSalary._prepare_inputs_2025()
-
-        salary = Salary(
-            transformation_manager,
-            date_range[1].year,
-            datetime(selected_year - 1, 1, 1),
-            SALARY_CONFIG_2,
-            defaults.EXCLUDE_DEFAULT.copy(),
-        )
-
-        self.assert_salary(selected_year, salary)
-
-    @staticmethod
-    def _prepare_inputs_2024():
-        ref_currency = "USD"
-        selected_year = 2024
-
-        _, _, transformation_manager, _ = app_initialisation.initialize_managers(ref_currency)
-
-        start_date = datetime(selected_year - 1, 12, 31)
-        end_date = datetime(selected_year, 12, 31)
-        date_range = [start_date, end_date]
-        return selected_year, transformation_manager, date_range
-
-    @staticmethod
-    def _prepare_inputs_2025():
-        ref_currency = "USD"
-        selected_year = 2025
-
-        _, _, transformation_manager, _ = app_initialisation.initialize_managers(ref_currency)
-
-        start_date = datetime(selected_year - 1, 12, 31)
-        end_date = datetime(selected_year, 12, 31)
-        date_range = [start_date, end_date]
-        return selected_year, transformation_manager, date_range
 
     def assert_salary(self, selected_year, salary):
         assert salary.actual_salaries is not None, "actual_salaries should be initialized."
@@ -182,56 +87,3 @@ class TestSalary(unittest.TestCase):
         assert isinstance(salary.payrolls, list), "payrolls should be a list."
 
         self.assertEqual(salary.anchor_date, datetime(selected_year - 1, 1, 1), msg="anchor_date should be equal to the provided date.")
-        if selected_year == 2024:
-            self.assert_salary_num_2024(salary)
-
-        if selected_year == 2025:
-            self.assert_salary_num_2025(salary)
-
-    def assert_salary_num_2024(self, salary):
-        # The expected 2024 totals were real salary figures: redacted, so this check cannot pass as is.
-        self.assertAlmostEqual(salary.actual_salary, 0.0, delta=0.01, msg="actual_salary should be equal to the expected value.")
-        self.assertAlmostEqual(salary.outstanding_salary, 0.0, delta=0.01, msg="outstanding_salary should be equal to the expected value.")
-        self.assertAlmostEqual(salary.total_received_salary, 0.0, delta=0.01, msg="total_received_salary should be equal to the expected value.")
-        self.assertAlmostEqual(
-            salary.total_received_salary_from_previous_year, 0.0, delta=0.01, msg="total_received_salary_from_previous_year should be equal to the expected value."
-        )
-
-    def assert_salary_num_2025(self, salary):
-        pass
-
-    def test_salary_comparison(self):
-        """Compare the Legacy Salary class to the New One."""
-        selected_year, transformation_manager, date_range = TestSalary._prepare_inputs_2024()
-
-        salary_legacy = SalaryLegacy(
-            transformation_manager,
-            date_range[1].year,
-            datetime(selected_year - 1, 1, 1),
-            BASE_SALARY[selected_year],
-            defaults.DEFAULT_PAYROLLS_1.copy(),
-            defaults.BASE_PAYROLL_1,
-            None,
-            defaults.DEFAULT_PAYROLLS_2.copy(),
-            defaults.BASE_PAYROLL_2,
-            defaults.EXCLUDE_DEFAULT.copy(),
-        )
-
-        salary = Salary(
-            transformation_manager,
-            date_range[1].year,
-            datetime(selected_year - 1, 1, 1),
-            SALARY_CONFIG,
-            defaults.EXCLUDE_DEFAULT.copy(),
-        )
-
-        self.assertEqual(salary.anchor_date, salary_legacy.anchor_date, msg="anchor_date should be equal to the provided date.")
-        self.assertAlmostEqual(salary.actual_salary, salary_legacy.actual_salary, delta=0.01, msg="actual_salary should be equal to the expected value.")
-        self.assertAlmostEqual(salary.outstanding_salary, salary_legacy.outstanding_salary, delta=0.01, msg="outstanding_salary should be equal to the expected value.")
-        self.assertAlmostEqual(salary.total_received_salary, salary_legacy.total_received_salary, delta=0.01, msg="total_received_salary should be equal to the expected value.")
-        self.assertAlmostEqual(
-            salary.total_received_salary_from_previous_year,
-            salary_legacy.total_received_salary_from_previous_year,
-            delta=0.01,
-            msg="total_received_salary_from_previous_year should be equal to the expected value.",
-        )

@@ -43,8 +43,9 @@ passes. CI doesn't measure coverage.
   `Test*`; functions `test_*`.
 - `tests/webapp/test_app_smoke.py` builds the whole dashboard over a small synthetic data set and runs every callback.
   Tests marked `integration` in `tests/webapp/` read the real data and are skipped without it (CI); to run them, set
-  `BK_DATA_ROOT` (where `config/config.ini` is) and `DATA_PATH` (where `data_manager.csv` is), read-only. Their
-  salary figures are hard-coded from the data of mid-2025, so they fail once that data changes.
+  `BK_DATA_ROOT` (where `config/config.ini` is) and `DATA_PATH` (where `data_manager.csv` is), read-only. The
+  salary tests also need the `[Salary]` section of that config; they check that the figures are consistent, not the
+  totals of the real data, which stay out of the repo.
 - Test data: `tests/test_data/` (`Lake/`: one small export per institution; `Mapping/`: the mapping CSVs), read
   through the test config `tests/unit/config.ini`.
 - Fixtures shared by all tests, in `tests/conftest.py`:

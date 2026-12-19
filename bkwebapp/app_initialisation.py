@@ -6,13 +6,19 @@ from bkanalysis.config import config_helper as ch
 from bkanalysis.managers import DataManager, MarketManager, TransformationManager, FigureManager
 
 
-def initialize_managers(ref_currency: str):
-    """initialise the managers"""
+def read_config():
+    """The config.ini; config_source() honours BK_DATA_ROOT (config/config.ini under the data root), like the pipeline."""
     config = configparser.ConfigParser()
-    # config_source() honours BK_DATA_ROOT (config/config.ini under the data root), like the pipeline does.
     source = ch.config_source()
     if len(config.read(source)) != 1:
         raise OSError(f"no config found in {os.path.abspath(source)}")
+    return config
+
+
+def initialize_managers(ref_currency: str, config=None):
+    """initialise the managers, from `config` or else the config.ini read here"""
+    if config is None:
+        config = read_config()
 
     data_path = os.getenv("DATA_PATH", "/data")
 

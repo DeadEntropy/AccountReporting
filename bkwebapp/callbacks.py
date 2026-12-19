@@ -5,11 +5,11 @@ import pandas as pd
 import plotly.graph_objects as go
 from dash import Input, Output, State, exceptions
 
-from bkanalysis.salary import Salary, SalaryLegacy
 from bkanalysis.managers import TransformationManager, FigureManager
 
 from bkwebapp import defaults
 from bkwebapp import tabs
+from bkwebapp.salary_settings import SalarySettings, build_salary
 
 
 HOW = "both"  # default value for how to get the spending data
@@ -73,7 +73,7 @@ def register_callbacks(
     app,
     transformation_manager: TransformationManager,
     figure_manager: FigureManager,
-    base_salary,
+    salary_settings: SalarySettings,
     categories_by_year=None,
 ):
     """registers the callbacks of the dash app, and returns them keyed by name for profiling/tests"""
@@ -141,33 +141,10 @@ def register_callbacks(
     def prepare_salary(selected_year, date_range):
         """Prepare the salary object for the selected year (cached per year)."""
         if selected_year not in salary_cache:
-            salary_cache[selected_year] = build_salary(selected_year, date_range)
-        return salary_cache[selected_year]
-
-    def build_salary(selected_year, date_range):
-        """Build the salary object for the selected year."""
-
-        if defaults.USE_LEGACY_SALARY_CLASS:
-            return SalaryLegacy(
-                transformation_manager,
-                date_range[1].year,
-                datetime(selected_year - 1, 1, 1),
-                base_salary[selected_year],
-                defaults.DEFAULT_PAYROLLS_1.copy(),
-                defaults.BASE_PAYROLL_1,
-                None,
-                defaults.DEFAULT_PAYROLLS_2.copy(),
-                defaults.BASE_PAYROLL_2,
-                defaults.EXCLUDE_DEFAULT.copy(),
+            salary_cache[selected_year] = build_salary(
+                salary_settings, transformation_manager, date_range[1].year, defaults.USE_LEGACY_SALARY_CLASS
             )
-
-        return Salary(
-            transformation_manager,
-            date_range[1].year,
-            datetime(selected_year - 1, 1, 1),
-            defaults.SALARY_CONFIG,
-            defaults.EXCLUDE_DEFAULT.copy(),
-        )
+        return salary_cache[selected_year]
 
     def prepare_categories(selected_year):
         """Category options for the selected year (cached per year)."""
