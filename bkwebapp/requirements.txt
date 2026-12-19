@@ -37,7 +37,7 @@ numpy==2.2.1
 packaging==24.2
 pandas==2.2.3
 peewee==3.17.8
-pillow==12.3.0
+pillow==13.0.0
 platformdirs==4.3.6
 plotly>=6.1.2,<7
 protobuf==7.35.1
