@@ -1,5 +1,8 @@
 # callbacks.py
 from datetime import datetime
+
+import pandas as pd
+import plotly.graph_objects as go
 from dash import Input, Output, State, exceptions
 
 from bkanalysis.salary import Salary, SalaryLegacy
@@ -206,16 +209,25 @@ def register_callbacks(
         df_total_spend = df_total_flow[~df_total_flow.FullType.isin(defaults.INCOME_TYPES)]
         total_spend = df_total_spend.Value.sum()
 
+        if not category:
+            # No category of the year passes THRESHOLD (reconcile_category gave None): the spending overview still
+            # renders, with an empty category section.
+            empty = pd.DataFrame(columns=["MemoMapped", "Value"])
+            return tabs.get_tab_2(total_spend, 0.0, "No category", go.Figure(), fig_spend_brkdn, empty)
+
         # Category names come from the data and may themselves contain ": ", so only the first
         # separator delimits the key.
         category_key, category_value = category.split(": ", 1)
         category_dict = {f"Full{category_key}": category_value}
         label = "MemoMapped"
 
-        df_category_brkdn = figure_manager.get_category_breakdown(category_dict, label, 10, flow_range, None, how=HOW)
+        # The card shows the whole category; the table only its 10 largest items.
+        df_category_all = figure_manager.get_category_breakdown(category_dict, label, None, flow_range, None, how=HOW)
+        category_spend = df_category_all.iloc[:, 1].sum()
+        df_category_brkdn = df_category_all.head(10)
         fig_category_brkdn = figure_manager.get_figure_bar(category_dict, label, None, flow_range, how=HOW)
 
-        return tabs.get_tab_2(total_spend, category_value, fig_category_brkdn, fig_spend_brkdn, df_category_brkdn)
+        return tabs.get_tab_2(total_spend, category_spend, category_value, fig_category_brkdn, fig_spend_brkdn, df_category_brkdn)
 
     @app.callback(
         Output("tab3", "children"),

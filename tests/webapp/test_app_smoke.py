@@ -10,7 +10,7 @@ from dash import exceptions
 
 from bkanalysis.managers import DataManager, FigureManager, MarketManager, TransformationManager
 from bkwebapp import app as webapp
-from bkwebapp import defaults
+from bkwebapp import defaults, tabs
 
 YEAR = datetime.today().year
 COLUMNS = ["Account", "Asset", "Quantity", "MemoMapped", "Type", "SubType", "FullType", "FullSubType", "MasterType",
@@ -38,6 +38,9 @@ def _transactions():
                  "Living", "credit"),
             _row(month + pd.Timedelta(days=20), "Checking", "USD", -300.0, "IRS", "Tax", "Tax", "Tax"),
         ]
+    # more grocery merchants than the 10 rows of the Tab 2 table
+    rows += [_row(pd.Timestamp(YEAR, 3, 1 + i), "Checking", "USD", -10.0 - i, f"SHOP {i:02d}", "Food", "Grocery",
+                  "Living") for i in range(12)]
     return pd.DataFrame(rows)
 
 
@@ -100,3 +103,34 @@ def test_every_callback_renders(dashboard, year):
     assert callbacks["update_capital"]({"row": 0, "column": 0, "column_id": "Asset Code"}, None, year) is not None
     with pytest.raises(exceptions.PreventUpdate):
         callbacks["update_capital"](None, None, year)
+
+
+def _tab_2_arguments(dashboard, monkeypatch, year, category):
+    """The arguments update_tab_2 passes to tabs.get_tab_2."""
+    _, callbacks = dashboard
+    seen = {}
+    real = tabs.get_tab_2
+
+    def spy(*args):
+        seen["args"] = args
+        return real(*args)
+
+    monkeypatch.setattr(tabs, "get_tab_2", spy)
+    assert callbacks["update_tab_2"](year, category) is not None
+    return seen["args"]
+
+
+def test_category_card_counts_every_item_not_only_the_table(dashboard, monkeypatch):
+    """The card used to sum the 10 table rows only, leaving out the smaller merchants."""
+    _, category_spend, _, _, _, df_table = _tab_2_arguments(dashboard, monkeypatch, YEAR, "SubType: Grocery")
+    year_grocery = _transactions().query("FullSubType == 'Grocery' and Date.dt.year == @YEAR").Quantity.sum()
+    assert len(df_table) == 10
+    assert category_spend == pytest.approx(year_grocery)
+    assert abs(category_spend) > abs(df_table.iloc[:, 1].sum())
+
+
+def test_tab_2_renders_without_a_category(dashboard, monkeypatch):
+    """No category above THRESHOLD makes the dropdown value None: the tab must still render."""
+    total_spend, category_spend, *_ = _tab_2_arguments(dashboard, monkeypatch, YEAR, None)
+    assert total_spend < 0
+    assert category_spend == 0.0
