@@ -21,8 +21,16 @@ class TestSalary(unittest.TestCase):
             raise unittest.SkipTest("no [Salary] employers in the config")
         _, _, cls.transformation_manager, _ = app_initialisation.initialize_managers("USD", config)
 
+    def _legacy_pair_or_skip(self):
+        """The legacy class reports two employers; a valid config for the default class may define only one."""
+        try:
+            return self.settings.legacy_pair()
+        except ValueError as exc:
+            self.skipTest(f"legacy salary class not configured: {exc}")
+
     def test_salary_legacy(self):
         """The Legacy Salary class, as the app builds it."""
+        self._legacy_pair_or_skip()
         self.assert_salary(2024, build_salary(self.settings, self.transformation_manager, 2024, legacy=True))
 
     def test_salary_2024(self):
@@ -33,7 +41,7 @@ class TestSalary(unittest.TestCase):
 
     def test_salary_comparison(self):
         """The new Salary class agrees with the legacy one when given the same two employers and base salary."""
-        first, second = self.settings.legacy_pair()
+        first, second = self._legacy_pair_or_skip()
         employers = {
             first: {**self.settings.employers[first], "base_salary": self.settings.legacy_base_salary.get(2024)},
             second: {**self.settings.employers[second], "base_salary": None},
