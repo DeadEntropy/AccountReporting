@@ -1,0 +1,136 @@
+"""Smoke test: build the whole dashboard over a small synthetic data set and run every callback, as the browser does
+on load and on each tab. Catches breakage from Dash, pandas or plotly upgrades without the real data."""
+
+from datetime import datetime
+
+import numpy as np
+import pandas as pd
+import pytest
+from dash import exceptions
+
+from bkanalysis.managers import DataManager, FigureManager, MarketManager, TransformationManager
+from bkwebapp import app as webapp
+from bkwebapp import defaults, tabs
+
+YEAR = datetime.today().year
+COLUMNS = ["Account", "Asset", "Quantity", "MemoMapped", "Type", "SubType", "FullType", "FullSubType", "MasterType",
+           "FullMasterType", "AccountType", "FacingAccount", "Memo", "MemoSimple", "Subcategory", "SourceFile"]
+
+
+def _row(date, account, asset, quantity, memo, full_type, sub_type, master_type, account_type="current"):
+    return {"Date": date, "Account": account, "Asset": asset, "Quantity": quantity, "MemoMapped": memo,
+            "Type": full_type, "SubType": sub_type, "FullType": full_type, "FullSubType": sub_type,
+            "MasterType": master_type, "FullMasterType": master_type, "AccountType": account_type, "FacingAccount": "",
+            "Memo": memo, "MemoSimple": memo, "Subcategory": "", "SourceFile": "synthetic.csv"}
+
+
+def _transactions():
+    rows = [_row(pd.Timestamp(YEAR - 2, 12, 31), "Brokerage", "VTI", 10.0, "BUY VTI", "Equity Purchase", "Equity",
+                 "Capital", "liquid")]
+    for month in pd.date_range(f"{YEAR - 1}-01-01", f"{YEAR}-12-01", freq="MS"):
+        payroll, base = defaults.DEFAULT_PAYROLLS_1[0], defaults.BASE_SALARY_1
+        rows += [
+            _row(month + pd.Timedelta(days=14), "Checking", "USD", base * 0.7, payroll, "Salary", "Salary", "Income"),
+            _row(month + pd.Timedelta(days=2), "Checking", "USD", -2000.0, "LANDLORD", "Rent", "Rent", "Living"),
+            _row(month + pd.Timedelta(days=5), "Checking", "USD", -150.0, "COSTCO", "Food", "Grocery", "Living"),
+            _row(month + pd.Timedelta(days=9), "Checking", "USD", -60.0, "PUBLIX", "Food", "Grocery", "Living"),
+            _row(month + pd.Timedelta(days=12), "Credit", "USD", -45.0, "CINEMA", "Entertainment", "Cultural",
+                 "Living", "credit"),
+            _row(month + pd.Timedelta(days=20), "Checking", "USD", -300.0, "IRS", "Tax", "Tax", "Tax"),
+        ]
+    # more grocery merchants than the 10 rows of the Tab 2 table
+    rows += [_row(pd.Timestamp(YEAR, 3, 1 + i), "Checking", "USD", -10.0 - i, f"SHOP {i:02d}", "Food", "Grocery",
+                  "Living") for i in range(12)]
+    return pd.DataFrame(rows)
+
+
+def _prices(transactions):
+    dates = pd.date_range(transactions.Date.min(), transactions.Date.max())
+    vti = 300.0 + np.cumsum(np.full(len(dates), 0.05))
+    df = pd.concat(
+        [
+            pd.DataFrame({"AssetMapped": "USD", "Date": dates, "AssetPriceInRefCurrency": 1.0}),
+            pd.DataFrame({"AssetMapped": "VTI", "Date": dates, "AssetPriceInRefCurrency": vti}),
+        ]
+    )
+    df["AssetPriceChangeInRefCurrency"] = df.groupby("AssetMapped").AssetPriceInRefCurrency.diff().fillna(0.0)
+    return df.set_index(["AssetMapped", "Date"])
+
+
+@pytest.fixture
+def dashboard(config, monkeypatch):
+    def initialize_managers(ref_currency):
+        dm = DataManager(config)
+        dm.transactions = _transactions()
+        mm = MarketManager(ref_currency=ref_currency, config=config)
+        mm.asset_map = {"USD": "USD", "VTI": "VTI"}
+        mm.prices = _prices(dm.transactions)
+        tm = TransformationManager(dm, mm)
+        return dm, mm, tm, FigureManager(tm)
+
+    monkeypatch.setattr(webapp, "initialize_managers", initialize_managers)
+    return webapp.create_app()
+
+
+def test_layout_has_every_callback_input(dashboard):
+    app, _ = dashboard
+    layout_ids = set()
+
+    def collect(component):
+        if getattr(component, "id", None):
+            layout_ids.add(component.id)
+        children = getattr(component, "children", None)
+        for child in children if isinstance(children, list) else [children]:
+            if child is not None and hasattr(child, "to_plotly_json"):
+                collect(child)
+
+    collect(app.layout)
+    assert {"year-dropdown", "capital-gain-checkbox", "category-dropdown", "tab1", "tab2", "tab3", "tab4"} <= layout_ids
+
+
+@pytest.mark.parametrize("year", [YEAR - 1, YEAR])
+def test_every_callback_renders(dashboard, year):
+    _, callbacks = dashboard
+    for include_capital_gain in ([], ["include_capital_gain"]):
+        assert callbacks["update_tab_1"](year, include_capital_gain) is not None
+    options, category = callbacks["update_category_options"](year, defaults.DEFAULT_CATEGORY)
+    assert options, "the category dropdown must not be empty"
+    for option in options:
+        value = option["value"] if isinstance(option, dict) else option
+        assert callbacks["update_tab_2"](year, value) is not None
+    assert callbacks["update_tab_3"](year) is not None
+    assert callbacks["update_tab_4"](year) is not None
+    assert callbacks["update_capital"]({"row": 0, "column": 0, "column_id": "Asset Code"}, None, year) is not None
+    with pytest.raises(exceptions.PreventUpdate):
+        callbacks["update_capital"](None, None, year)
+
+
+def _tab_2_arguments(dashboard, monkeypatch, year, category):
+    """The arguments update_tab_2 passes to tabs.get_tab_2."""
+    _, callbacks = dashboard
+    seen = {}
+    real = tabs.get_tab_2
+
+    def spy(*args):
+        seen["args"] = args
+        return real(*args)
+
+    monkeypatch.setattr(tabs, "get_tab_2", spy)
+    assert callbacks["update_tab_2"](year, category) is not None
+    return seen["args"]
+
+
+def test_category_card_counts_every_item_not_only_the_table(dashboard, monkeypatch):
+    """The card used to sum the 10 table rows only, leaving out the smaller merchants."""
+    _, category_spend, _, _, _, df_table = _tab_2_arguments(dashboard, monkeypatch, YEAR, "SubType: Grocery")
+    year_grocery = _transactions().query("FullSubType == 'Grocery' and Date.dt.year == @YEAR").Quantity.sum()
+    assert len(df_table) == 10
+    assert category_spend == pytest.approx(year_grocery)
+    assert abs(category_spend) > abs(df_table.iloc[:, 1].sum())
+
+
+def test_tab_2_renders_without_a_category(dashboard, monkeypatch):
+    """No category above THRESHOLD makes the dropdown value None: the tab must still render."""
+    total_spend, category_spend, *_ = _tab_2_arguments(dashboard, monkeypatch, YEAR, None)
+    assert total_spend < 0
+    assert category_spend == 0.0

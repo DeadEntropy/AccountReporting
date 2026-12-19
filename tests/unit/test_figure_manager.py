@@ -81,3 +81,59 @@ class TestFigureManager:
         fm = FigureManager(SimpleNamespace(data_manager=SimpleNamespace(transactions=transactions)))
 
         assert math.isnan(fm.get_saving_ratio(2023))
+
+
+class TestGetTopCategories:
+    def test_coverage_picks_categories_up_to_the_target(self):
+        totals = pd.Series({"A": 50.0, "B": 30.0, "C": 15.0, "D": 5.0})
+        assert list(FigureManager.get_top_categories(totals, None)) == ["A", "B"]
+
+    def test_one_category_above_the_target_is_shown_alone(self):
+        """A single category covering more than the target used to leave the coverage empty: IndexError."""
+        totals = pd.Series({"A": 90.0, "B": 6.0, "C": 4.0})
+        assert list(FigureManager.get_top_categories(totals, None)) == ["A"]
+
+    def test_single_category(self):
+        assert list(FigureManager.get_top_categories(pd.Series({"A": 12.0}), None)) == ["A"]
+
+    def test_coverage_is_capped_at_max_count(self):
+        totals = pd.Series({c: 1.0 for c in "ABCDEFGHIJKLMNOPQRST"})
+        assert len(FigureManager.get_top_categories(totals, None, max_count=10)) == 10
+
+    def test_show_count_takes_the_largest(self):
+        totals = pd.Series({"A": 1.0, "B": 3.0, "C": 2.0})
+        assert list(FigureManager.get_top_categories(totals, 2)) == ["B", "C"]
+
+
+class TestCapitalGainBreakdown:
+    @staticmethod
+    def _figure_manager(gains):
+        """FigureManager whose get_values_by_asset returns two days per asset, the gain on the second."""
+        frames = []
+        for asset, gain in gains.items():
+            dates = pd.date_range("2026-01-01", periods=2)
+            frames.append(
+                pd.DataFrame(
+                    {
+                        "AssetMapped": asset,
+                        "Date": dates,
+                        "CapitalGain": [0.0, gain],
+                        "AssetPriceInRefCurrency": [100.0, 110.0],
+                        "Value": [1000.0, 1000.0 + gain],
+                        "Quantity_cumsum": [10.0, 10.0],
+                    }
+                )
+            )
+        df = pd.concat(frames).set_index(["AssetMapped", "Date"])
+        return FigureManager(SimpleNamespace(get_values_by_asset=lambda date_range: df))
+
+    def test_assets_within_the_coverage_are_listed(self):
+        """Gains 60 and 40 at 95% coverage: the first asset qualifies. The slice used to stop before it: no rows."""
+        df_out, fig = self._figure_manager({"AAA": 60.0, "BBB": 40.0}).get_capital_gain_brkdn(None)
+        assert list(df_out.index) == ["AAA", "Total"]
+        assert fig is not None
+
+    def test_a_single_asset_is_listed(self):
+        """One asset is above any coverage target alone: the coverage was empty and index[-1] raised."""
+        df_out, _ = self._figure_manager({"AAA": 60.0}).get_capital_gain_brkdn(None)
+        assert list(df_out.index) == ["AAA", "Total"]

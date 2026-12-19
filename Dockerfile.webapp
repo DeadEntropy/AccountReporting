@@ -1,0 +1,41 @@
+# Dashboard image: bkwebapp (Dash) + bkanalysis, from the same commit.
+#
+# Code only. Config and data are mounted at runtime, read-only, like the pipeline image (Dockerfile):
+#   BK_DATA_ROOT=/finance   config.ini is read from /finance/config/config.ini
+#   DATA_PATH               data_manager.csv + data_market.csv (the pipeline's output folder)
+#
+# Build from the repo root (Dockerfile.webapp.dockerignore applies): see BUILD_HELP.
+FROM python:3.11-slim
+
+# Install from a throwaway copy of the source: only the installed packages stay in the image.
+# Our own package is built into a wheel first (its setup.py is ours); then everything, dependencies included, is
+# installed from wheels only, so no third-party setup script runs during the build. bkfeed isn't copied: the
+# dashboard doesn't use it (its `bkfeed` console script is installed but has no package behind it, as `bkwebapp` in
+# the pipeline image).
+COPY setup.py /src/
+COPY bkanalysis/ /src/bkanalysis/
+COPY bkwebapp/ /src/bkwebapp/
+RUN pip wheel --no-cache-dir --no-deps --wheel-dir /wheels /src \
+    && pip install --no-cache-dir --only-binary :all: "$(ls /wheels/bkanalysis-*.whl)[webapp]" \
+    && rm -rf /src /wheels
+
+# Guard: refuse to build if config, data, notebooks or env files made it into the installed code.
+RUN pkgs="$(python -c 'import os, bkanalysis, bkwebapp; print(os.path.dirname(bkanalysis.__file__), os.path.dirname(bkwebapp.__file__))')" \
+    && found="$(find $pkgs \( -name '*.ini' -o -name '*.csv' -o -name '*.json' -o -name '*.ipynb' -o -name '.env*' \) -print)" \
+    && if [ -n "$found" ]; then echo "Refusing to build: data or config files in the image:"; echo "$found"; exit 1; fi
+
+WORKDIR /app
+
+# Non-root: the app only reads its mounts and serves HTTP.
+RUN useradd --create-home --uid 10001 appuser
+USER appuser
+
+ENV BK_DATA_ROOT=/finance \
+    DATA_PATH=/finance/output \
+    PORT=8050 \
+    PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1
+
+EXPOSE 8050
+
+ENTRYPOINT ["bkwebapp"]
