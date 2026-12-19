@@ -81,3 +81,25 @@ class TestFigureManager:
         fm = FigureManager(SimpleNamespace(data_manager=SimpleNamespace(transactions=transactions)))
 
         assert math.isnan(fm.get_saving_ratio(2023))
+
+
+class TestGetTopCategories:
+    def test_coverage_picks_categories_up_to_the_target(self):
+        totals = pd.Series({"A": 50.0, "B": 30.0, "C": 15.0, "D": 5.0})
+        assert list(FigureManager.get_top_categories(totals, None)) == ["A", "B"]
+
+    def test_one_category_above_the_target_is_shown_alone(self):
+        """A single category covering more than the target used to leave the coverage empty: IndexError."""
+        totals = pd.Series({"A": 90.0, "B": 6.0, "C": 4.0})
+        assert list(FigureManager.get_top_categories(totals, None)) == ["A"]
+
+    def test_single_category(self):
+        assert list(FigureManager.get_top_categories(pd.Series({"A": 12.0}), None)) == ["A"]
+
+    def test_coverage_is_capped_at_max_count(self):
+        totals = pd.Series({c: 1.0 for c in "ABCDEFGHIJKLMNOPQRST"})
+        assert len(FigureManager.get_top_categories(totals, None, max_count=10)) == 10
+
+    def test_show_count_takes_the_largest(self):
+        totals = pd.Series({"A": 1.0, "B": 3.0, "C": 2.0})
+        assert list(FigureManager.get_top_categories(totals, 2)) == ["B", "C"]
