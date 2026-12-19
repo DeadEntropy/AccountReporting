@@ -484,8 +484,9 @@ class FigureManager:
 
         df_cap_excl_ccy["Return"] = (df_cap_excl_ccy["EndPrice"] - df_cap_excl_ccy["StartPrice"]) / df_cap_excl_ccy["StartPrice"]
 
-        # empty coverage: the largest asset alone is above target_coverage (e.g. a single asset); show it
-        rows_shown = cum_coverage.index[-1] if len(cum_coverage) > 0 else 1
+        # the assets within target_coverage (positions 0..last, so last + 1 rows); empty coverage: the largest asset
+        # alone is above target_coverage (e.g. a single asset), show it
+        rows_shown = cum_coverage.index[-1] + 1 if len(cum_coverage) > 0 else 1
         df_out = df_cap_excl_ccy.iloc[:rows_shown].set_index("AssetMapped")[["StartValue", "CapitalGain", "Return"]]
         df_total = pd.DataFrame(
             columns=["AssetMapped", "StartValue", "CapitalGain", "Return"],
