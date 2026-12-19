@@ -9,8 +9,10 @@ from bkanalysis.managers import DataManager, MarketManager, TransformationManage
 def initialize_managers(ref_currency: str):
     """initialise the managers"""
     config = configparser.ConfigParser()
-    if len(config.read(ch.source)) != 1:
-        raise OSError(f"no config found in {os.path.abspath(ch.source)}")
+    # config_source() honours BK_DATA_ROOT (config/config.ini under the data root), like the pipeline does.
+    source = ch.config_source()
+    if len(config.read(source)) != 1:
+        raise OSError(f"no config found in {os.path.abspath(source)}")
 
     data_path = os.getenv("DATA_PATH", "/data")
 

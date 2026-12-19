@@ -5,8 +5,8 @@ from dash import Input, Output, State, exceptions
 from bkanalysis.salary import Salary, SalaryLegacy
 from bkanalysis.managers import TransformationManager, FigureManager
 
-from src import defaults
-import tabs
+from bkwebapp import defaults
+from bkwebapp import tabs
 
 
 HOW = "both"  # default value for how to get the spending data

@@ -1,8 +1,10 @@
 import unittest
+
+import pytest
 from datetime import datetime
 from bkanalysis.salary import Salary, SalaryLegacy
-import app_initialisation
-from src import defaults
+from bkwebapp import app_initialisation
+from bkwebapp import defaults
 
 BASE_SALARY = {**{y: None for y in defaults.YEARS}, **{2024: defaults.BASE_SALARY_1}}
 
@@ -44,6 +46,7 @@ SALARY_CONFIG_2 = {
 }
 
 
+@pytest.mark.integration  # reads the real data: see conftest.py
 class TestSalary(unittest.TestCase):
 
     def test_salary_legacy(self):
