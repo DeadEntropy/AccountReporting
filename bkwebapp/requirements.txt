@@ -58,7 +58,7 @@ tzdata==2024.2
 urllib3==2.7.0
 webencodings==0.5.1
 websockets==17.0.1
-Werkzeug==3.0.6
+Werkzeug==3.1.9
 yahooquery==2.3.7
 yfinance==1.6.0
 zipp==3.21.0
