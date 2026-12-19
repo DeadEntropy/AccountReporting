@@ -7,39 +7,39 @@ from src import defaults
 BASE_SALARY = {**{y: None for y in defaults.YEARS}, **{2024: defaults.BASE_SALARY_1}}
 
 SALARY_CONFIG = {
-    "NAYA_CYTOVIA": {
-        "base_salary": 13250,
+    "EMPLOYER_A": {
+        "base_salary": 10000,
         "payrolls": [
-            "NAYA BIOSCIENCES PAYROLL",
-            "CYTOVIA THERAPEUTICS",
-            "NAYA ONCOLOGY",
-            "TRINET HR CORPORATE PAYROLL",
+            "EMPLOYER A PAYROLL",
+            "EMPLOYER A PAYROLL 2",
+            "EMPLOYER A PAYROLL 3",
+            "EMPLOYER A PAYROLL 4",
         ],
     },
-    "UBS": {
+    "EMPLOYER_C": {
         "base_salary": None,
-        "payrolls": ["UBS SALARY", "UBS BONUS"],
+        "payrolls": ["EMPLOYER C SALARY", "EMPLOYER C BONUS"],
     },
 }
 
 
 SALARY_CONFIG_2 = {
-    "NAYA_CYTOVIA": {
-        "base_salary": 13250,
+    "EMPLOYER_A": {
+        "base_salary": 10000,
         "payrolls": [
-            "NAYA BIOSCIENCES PAYROLL",
-            "CYTOVIA THERAPEUTICS",
-            "NAYA ONCOLOGY",
-            "TRINET HR CORPORATE PAYROLL",
+            "EMPLOYER A PAYROLL",
+            "EMPLOYER A PAYROLL 2",
+            "EMPLOYER A PAYROLL 3",
+            "EMPLOYER A PAYROLL 4",
         ],
     },
-    "MEDICUS_PHARMA": {
+    "EMPLOYER_B": {
         "base_salary": None,
-        "payrolls": ["MEDICUS PHARMA"],
+        "payrolls": ["EMPLOYER B PAYROLL"],
     },
-    "UBS": {
+    "EMPLOYER_C": {
         "base_salary": None,
-        "payrolls": ["UBS SALARY", "UBS BONUS"],
+        "payrolls": ["EMPLOYER C SALARY", "EMPLOYER C BONUS"],
     },
 }
 
@@ -186,11 +186,12 @@ class TestSalary(unittest.TestCase):
             self.assert_salary_num_2025(salary)
 
     def assert_salary_num_2024(self, salary):
-        self.assertAlmostEqual(salary.actual_salary, 348441.45, delta=0.01, msg="actual_salary should be equal to the expected value.")
-        self.assertAlmostEqual(salary.outstanding_salary, 61532.03, delta=0.01, msg="outstanding_salary should be equal to the expected value.")
-        self.assertAlmostEqual(salary.total_received_salary, 375605.65, delta=0.01, msg="total_received_salary should be equal to the expected value.")
+        # The expected 2024 totals were real salary figures: redacted, so this check cannot pass as is.
+        self.assertAlmostEqual(salary.actual_salary, 0.0, delta=0.01, msg="actual_salary should be equal to the expected value.")
+        self.assertAlmostEqual(salary.outstanding_salary, 0.0, delta=0.01, msg="outstanding_salary should be equal to the expected value.")
+        self.assertAlmostEqual(salary.total_received_salary, 0.0, delta=0.01, msg="total_received_salary should be equal to the expected value.")
         self.assertAlmostEqual(
-            salary.total_received_salary_from_previous_year, 27164.20, delta=0.01, msg="total_received_salary_from_previous_year should be equal to the expected value."
+            salary.total_received_salary_from_previous_year, 0.0, delta=0.01, msg="total_received_salary_from_previous_year should be equal to the expected value."
         )
 
     def assert_salary_num_2025(self, salary):

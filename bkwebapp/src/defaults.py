@@ -1,31 +1,31 @@
 from datetime import datetime
 
-# Salary
-DEFAULT_PAYROLLS_1 = ["NAYA BIOSCIENCES PAYROLL", "CYTOVIA THERAPEUTICS", "NAYA ONCOLOGY", "TRINET HR CORPORATE PAYROLL"]
-BASE_PAYROLL_1 = "NAYA_CYTOVIA"
-DEFAULT_PAYROLLS_2 = ["UBS SALARY", "UBS BONUS"]
-BASE_PAYROLL_2 = "UBS"
+# Salary. Employer names, payroll labels and the base salary are placeholders: the real ones were redacted.
+DEFAULT_PAYROLLS_1 = ["EMPLOYER A PAYROLL", "EMPLOYER A PAYROLL 2", "EMPLOYER A PAYROLL 3", "EMPLOYER A PAYROLL 4"]
+BASE_PAYROLL_1 = "EMPLOYER_A"
+DEFAULT_PAYROLLS_2 = ["EMPLOYER C SALARY", "EMPLOYER C BONUS"]
+BASE_PAYROLL_2 = "EMPLOYER_C"
 EXCLUDE_DEFAULT = []
-BASE_SALARY_1 = 13250
+BASE_SALARY_1 = 10000
 USE_LEGACY_SALARY_CLASS = False
 
 SALARY_CONFIG = {
-    "NAYA_CYTOVIA": {
+    "EMPLOYER_A": {
         "base_salary": None,
         "payrolls": [
-            "NAYA BIOSCIENCES PAYROLL",
-            "CYTOVIA THERAPEUTICS",
-            "NAYA ONCOLOGY",
-            "TRINET HR CORPORATE PAYROLL",
+            "EMPLOYER A PAYROLL",
+            "EMPLOYER A PAYROLL 2",
+            "EMPLOYER A PAYROLL 3",
+            "EMPLOYER A PAYROLL 4",
         ],
     },
-    "MEDICUS_PHARMA": {
+    "EMPLOYER_B": {
         "base_salary": None,
-        "payrolls": ["MEDICUS PHARMA"],
+        "payrolls": ["EMPLOYER B PAYROLL"],
     },
-    "UBS": {
+    "EMPLOYER_C": {
         "base_salary": None,
-        "payrolls": ["UBS SALARY", "UBS BONUS"],
+        "payrolls": ["EMPLOYER C SALARY", "EMPLOYER C BONUS"],
     },
 }
 

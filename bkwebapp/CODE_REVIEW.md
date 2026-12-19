@@ -134,7 +134,7 @@ Writing the `load_prices` test surfaced an additional bug: under pandas 3 (which
 
 - **`figure_manager.py:422-468` — `get_capital_gain_brkdn` edge cases.** `cum_coverage.index[-1]` raises `IndexError` when the first asset alone exceeds the coverage target; `Return` divides by `StartPrice` which may be 0/NaN for assets first priced inside the window.
 
-- **[PARTLY FIXED] `figure_manager.py:491-511` — `get_saving_ratio`.** The divide-by-zero is fixed: the method now returns NaN when there is no salary income in the period. Still open: it hardcodes personal strings ("UBS Bonus") in library code — pass these as parameters with defaults.
+- **[PARTLY FIXED] `figure_manager.py:491-511` — `get_saving_ratio`.** The divide-by-zero is fixed: the method now returns NaN when there is no salary income in the period. Still open: it hardcodes personal strings (an employer's bonus label) in library code — pass these as parameters with defaults.
 
 - **Date-like signature defaults.** Several `FigureManager` methods declare `date_range: list = None` but immediately do `date_range[0]` (`get_figure_sunburst`, `get_figure_bar`, `get_category_breakdown`, `get_figure_waterfall`) — either make the parameter required or handle None.
 
@@ -181,7 +181,7 @@ Writing the `load_prices` test surfaced an additional bug: under pandas 3 (which
 
 - **Legacy code retention.** `ui/ui_old.py`, `ui/salary.py` (superseded by `bkanalysis/salary.py`), `master_transform.load_internal_old`/`USE_LEGACY_LOADER`, and `SalaryLegacy` all duplicate live functionality. The webapp keeps `USE_LEGACY_SALARY_CLASS=False` and tests prove parity (`test_salary_comparison`) — good position to delete the legacy paths and reduce the surface area.
 
-- **Personal configuration baked into library code.** `salary.py:10-63` (`create_legacy`/`create_default`) hardcodes employers and salary amounts; `figure_manager.get_saving_ratio` hardcodes "UBS Bonus"; `market_prices.py` hardcodes ISIN/currency maps. These belong in the config file alongside the existing `[Market] source_map`.
+- **Personal configuration baked into library code.** `salary.py:10-63` (`create_legacy`/`create_default`) hardcodes employers and salary amounts; `figure_manager.get_saving_ratio` hardcodes an employer's bonus label; `market_prices.py` hardcodes ISIN/currency maps. These belong in the config file alongside the existing `[Market] source_map`.
 
 - **Repo hygiene.** Generated artifacts are committed: `htmlcov/`, `.coverage`, `.pytest_cache`, `bkanalysis.egg-info/`, profiling CSVs in `notebooks/`. Add them to `.gitignore` and remove from the index.
 
