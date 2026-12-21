@@ -96,8 +96,9 @@ def test_layout_has_every_callback_input(dashboard):
             if child is not None and hasattr(child, "to_plotly_json"):
                 collect(child)
 
-    collect(app.layout)
-    assert {"year-dropdown", "capital-gain-checkbox", "category-dropdown", "tab1", "tab2", "tab3", "tab4"} <= layout_ids
+    collect(app.layout())  # a function: built on each page load, from the current data
+    assert {"year-dropdown", "capital-gain-checkbox", "category-dropdown", "tab1", "tab2", "tab3", "tab4",
+            "data-version", "data-check", "data-status"} <= layout_ids
 
 
 @pytest.mark.parametrize("year", [YEAR - 1, YEAR])
@@ -112,9 +113,11 @@ def test_every_callback_renders(dashboard, year):
         assert callbacks["update_tab_2"](year, value) is not None
     assert callbacks["update_tab_3"](year) is not None
     assert callbacks["update_tab_4"](year) is not None
-    assert callbacks["update_capital"]({"row": 0, "column": 0, "column_id": "Asset Code"}, None, year) is not None
+    click = {"row": 0, "column": 0, "column_id": "Asset Code"}
+    assert callbacks["update_capital"](click, None, [{"AssetMapped": "VTI"}], year) is not None
+    assert callbacks["update_capital"](click, None, [{"AssetMapped": "SOLD SINCE"}], year) is not None  # -> largest
     with pytest.raises(exceptions.PreventUpdate):
-        callbacks["update_capital"](None, None, year)
+        callbacks["update_capital"](None, None, None, year)
 
 
 def _tab_2_arguments(dashboard, monkeypatch, year, category):
@@ -146,3 +149,33 @@ def test_tab_2_renders_without_a_category(dashboard, monkeypatch):
     total_spend, category_spend, *_ = _tab_2_arguments(dashboard, monkeypatch, YEAR, None)
     assert total_spend < 0
     assert category_spend == 0.0
+
+
+def test_data_status_line_renders(dashboard):
+    _, callbacks = dashboard
+    page = app_layout_token(dashboard)
+    line = callbacks["update_data_status"](None, page)
+    assert "Transactions to" in str(line) and "New data" not in str(line)
+    assert "New data has been loaded" in str(callbacks["update_data_status"](3, "an-older-snapshot"))
+
+
+def app_layout_token(dashboard):
+    """The data token a freshly loaded page records."""
+    app, _ = dashboard
+    layout = app.layout().to_plotly_json()
+
+    def find(node):
+        if isinstance(node, dict):
+            props = node.get("props", {})
+            if props.get("id") == "data-version":
+                return props["data"]
+            node = props.get("children")
+        if hasattr(node, "to_plotly_json"):
+            return find(node.to_plotly_json())
+        for child in node if isinstance(node, list) else []:
+            found = find(child)
+            if found is not None:
+                return found
+        return None
+
+    return find(layout)

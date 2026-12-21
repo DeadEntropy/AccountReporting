@@ -455,8 +455,9 @@ class FigureManager:
 
         return fig
 
-    def get_capital_gain_brkdn(self, date_range, target_coverage: float = 0.95, row_idx_to_plot: int = None):
-        """Get a Breakdown of the Capital Gain"""
+    def get_capital_gain_brkdn(self, date_range, target_coverage: float = 0.95, asset_to_plot: str = None):
+        """Get a Breakdown of the Capital Gain: the table (the assets within target_coverage, then the total) and the
+        plot of `asset_to_plot` (an AssetMapped; default, or not an asset of the range: the largest one)."""
         df = self.transformation_manager.get_values_by_asset(date_range)
         df_capital_gain = df.groupby("AssetMapped").agg(
             {"CapitalGain": "sum", "AssetPriceInRefCurrency": ["first", "last"], "Value": "first"}
@@ -502,8 +503,9 @@ class FigureManager:
 
         if len(df_out.index) == 0:
             return df_total, None
-        if row_idx_to_plot is not None and row_idx_to_plot < len(df_out.index):
-            return pd.concat([df_out, df_total]), self.get_asset_plot(df, df_out.index[row_idx_to_plot])
+        # by name, not by position: a table the user clicked may come from earlier data (ranked differently)
+        if asset_to_plot is not None and asset_to_plot in set(df_cap_excl_ccy["AssetMapped"]):
+            return pd.concat([df_out, df_total]), self.get_asset_plot(df, asset_to_plot)
         return pd.concat([df_out, df_total]), self.get_asset_plot(df, df_out.index[0])
 
     @staticmethod

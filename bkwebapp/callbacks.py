@@ -5,10 +5,12 @@ import pandas as pd
 import plotly.graph_objects as go
 from dash import Input, Output, State, exceptions
 
-from bkanalysis.managers import TransformationManager, FigureManager
+from bkanalysis.managers import TransformationManager
 
 from bkwebapp import defaults
 from bkwebapp import tabs
+from bkwebapp.data_source import DataSource, Snapshot
+from bkwebapp.layouts import data_status
 from bkwebapp.salary_settings import SalarySettings, build_salary
 
 
@@ -69,22 +71,35 @@ def resolve_row_index(view_row, derived_virtual_indices):
     return derived_virtual_indices[view_row]
 
 
-def register_callbacks(
-    app,
-    transformation_manager: TransformationManager,
-    figure_manager: FigureManager,
-    salary_settings: SalarySettings,
-    categories_by_year=None,
-):
-    """registers the callbacks of the dash app, and returns them keyed by name for profiling/tests"""
+def prepare_categories(snapshot: Snapshot, selected_year):
+    """Category options for the selected year, cached in the snapshot: they are derived from its data, which never
+    changes (new data comes as a new snapshot, with empty caches)."""
+    if selected_year not in snapshot.category_cache:
+        snapshot.category_cache[selected_year] = get_categories_for_year(snapshot.transformation_manager, selected_year)
+    return snapshot.category_cache[selected_year]
 
-    # Salary construction is expensive and the underlying data is immutable after
-    # startup, so build it at most once per selected year.
-    salary_cache = {}
 
-    # Categories are derived from the same immutable data, and app.py has already paid for the
-    # default year to render the initial layout, so seed the cache with what it computed.
-    category_cache = dict(categories_by_year or {})
+def prepare_salary(snapshot: Snapshot, salary_settings: SalarySettings, selected_year):
+    """The salary object for the selected year, cached in the snapshot (building it is expensive)."""
+    if selected_year not in snapshot.salary_cache:
+        snapshot.salary_cache[selected_year] = build_salary(
+            salary_settings, snapshot.transformation_manager, selected_year, defaults.USE_LEGACY_SALARY_CLASS
+        )
+    return snapshot.salary_cache[selected_year]
+
+
+def clicked_asset(table_rows, row_idx):
+    """The AssetMapped of the clicked row of the capital table, None if there is none (out of range, no data)."""
+    if not table_rows or row_idx is None or not 0 <= row_idx < len(table_rows):
+        return None
+    return table_rows[row_idx].get("AssetMapped")
+
+
+def register_callbacks(app, source: DataSource, salary_settings: SalarySettings):
+    """registers the callbacks of the dash app, and returns them keyed by name for profiling/tests.
+
+    Each callback takes `source.current` once and uses only that snapshot: a reload meanwhile replaces
+    `source.current`, never the snapshot a callback is using, so one response never mixes two builds."""
 
     @app.callback(
         Output("tab1", "children"),
@@ -92,6 +107,8 @@ def register_callbacks(
     )
     def update_tab_1(selected_year, include_capital_gain):
         """Callback to update the 'Wealth Breakdown' tab."""
+        snapshot = source.current
+        transformation_manager, figure_manager = snapshot.transformation_manager, snapshot.figure_manager
         include_capital_gain = "include_capital_gain" in include_capital_gain  # Convert the list to a boolean
         value_dates = get_value_dates(selected_year)
         flow_range = get_flow_range(selected_year)
@@ -104,7 +121,7 @@ def register_callbacks(
         df_total_spend = df_total_flow[~df_total_flow.FullType.isin(defaults.INCOME_TYPES)]
         total_spend = df_total_spend.Value.sum()
 
-        salary = prepare_salary(selected_year, flow_range)
+        salary = prepare_salary(snapshot, salary_settings, flow_range[1].year)
 
         # These FullTypes are excluded from both total_spend and Received Salary above; sum them,
         # along with the Outstanding Salary, into a single card so no flow is invisible to the
@@ -138,20 +155,6 @@ def register_callbacks(
             other_income,
         )
 
-    def prepare_salary(selected_year, date_range):
-        """Prepare the salary object for the selected year (cached per year)."""
-        if selected_year not in salary_cache:
-            salary_cache[selected_year] = build_salary(
-                salary_settings, transformation_manager, date_range[1].year, defaults.USE_LEGACY_SALARY_CLASS
-            )
-        return salary_cache[selected_year]
-
-    def prepare_categories(selected_year):
-        """Category options for the selected year (cached per year)."""
-        if selected_year not in category_cache:
-            category_cache[selected_year] = get_categories_for_year(transformation_manager, selected_year)
-        return category_cache[selected_year]
-
     @app.callback(
         [Output("category-dropdown", "options"), Output("category-dropdown", "value")],
         Input("year-dropdown", "value"),
@@ -163,7 +166,7 @@ def register_callbacks(
         get_all_categories drops anything below THRESHOLD, so the material categories differ from
         year to year. Options built once for the default year would let the user pick a category
         with no data in the selected year (tab 2 renders empty) and hide ones that do have data."""
-        categories = prepare_categories(selected_year)
+        categories = prepare_categories(source.current, selected_year)
         return [{"label": category, "value": category} for category in categories], reconcile_category(categories, current_category)
 
     @app.callback(
@@ -172,6 +175,8 @@ def register_callbacks(
     )
     def update_tab_2(selected_year, category):
         """Callback to update the 'Spending Detail' tab."""
+        snapshot = source.current
+        transformation_manager, figure_manager = snapshot.transformation_manager, snapshot.figure_manager
         flow_range = get_flow_range(selected_year)
 
         fig_spend_brkdn = figure_manager.get_figure_sunburst(
@@ -214,7 +219,7 @@ def register_callbacks(
         """Callback to update the 'Capital Gain Breakdown' tab"""
         flow_range = get_flow_range(selected_year)
 
-        df_capital, fig_capital_default = figure_manager.get_capital_gain_brkdn(date_range=flow_range)
+        df_capital, fig_capital_default = source.current.figure_manager.get_capital_gain_brkdn(date_range=flow_range)
 
         return tabs.get_tab_3(df_capital.reset_index(), fig_capital_default)
 
@@ -222,22 +227,23 @@ def register_callbacks(
         Output("capital_fig", "figure"),
         Input("capital_tbl", "active_cell"),  # fires on click
         State("capital_tbl", "derived_virtual_indices"),
+        State("capital_tbl", "data"),
         State("year-dropdown", "value"),
     )
-    def update_capital(active_cell, derived_virtual_indices, selected_year):
+    def update_capital(active_cell, derived_virtual_indices, table_rows, selected_year):
         """Callback to re-plot the 'Capital Gain Breakdown' chart for the clicked asset."""
         if not active_cell:
             # no click yet -> do not change graph
             raise exceptions.PreventUpdate
 
         flow_range = get_flow_range(selected_year)
-        # active_cell["row"] is a position in the rendered rows, while row_idx_to_plot indexes the
-        # freshly computed frame in its original order. They only coincide while the table is
-        # neither sorted nor filtered; derived_virtual_indices maps the view position back.
+        # active_cell["row"] is a position in the rendered rows; derived_virtual_indices maps it back to the
+        # table's data (they differ once the table is sorted or filtered). The asset is then plotted by name: the
+        # table may come from earlier data than the current snapshot, where the same position is another asset.
         row_idx = resolve_row_index(active_cell["row"], derived_virtual_indices)
+        asset = clicked_asset(table_rows, row_idx)
 
-        # re-build plot base on the new selected row
-        fig = figure_manager.get_capital_gain_brkdn(date_range=flow_range, row_idx_to_plot=row_idx)[1]
+        fig = source.current.figure_manager.get_capital_gain_brkdn(date_range=flow_range, asset_to_plot=asset)[1]
         return fig
 
     @app.callback(
@@ -246,6 +252,7 @@ def register_callbacks(
     )
     def update_tab_4(selected_year):
         """Callback to update the 'Saving Rate' tab"""
+        figure_manager = source.current.figure_manager
         flow_range = get_flow_range(selected_year)
 
         last_month_year, last_month = previous_month(selected_year, datetime.today().month)
@@ -266,7 +273,17 @@ def register_callbacks(
 
         return tabs.get_tab_4(income_vs_expenses, saving_ratio_annual, saving_ratio_monthly)
 
+    @app.callback(
+        Output("data-status", "children"),
+        Input("data-check", "n_intervals"),
+        State("data-version", "data"),
+    )
+    def update_data_status(_n_intervals, page_token):
+        """How fresh the data is, and whether newer data was loaded since the page was (every STATUS_CHECK_MS)."""
+        return data_status.render(source.current, page_token)
+
     return {
+        "update_data_status": update_data_status,
         "update_tab_1": update_tab_1,
         "update_tab_2": update_tab_2,
         "update_tab_3": update_tab_3,

@@ -189,7 +189,7 @@ the dataset failed, so it always describes the `data_manager.csv` in place. `for
 meaning or goes away. If writing it fails, the line ends `status.json FAILED: …` and the build counts as failed: the
 dataset is in place, but readers won't notice it until the next build.
 
-For a reader (the dashboard): `status.json` marks a finished build, but nothing stops the next build while a reader
+For a reader (the dashboard, implemented in `bkwebapp/data_source.py`): `status.json` marks a finished build, but nothing stops the next build while a reader
 loads, the lock covers writers only. The reader's rules, all from file modification times (one `stat` per file):
 - **Signal.** Reload when `status.json`'s modification time changes: that build's files are all in place. (Not
   `built_at`, which has whole seconds: two builds can't finish in the same second, a build takes tens of seconds,
