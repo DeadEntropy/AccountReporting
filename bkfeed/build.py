@@ -16,13 +16,19 @@ runs it alone.
   first, the memos that still need mapping (rewritten every build, empty when there are none, so it is never stale),
   then `data_manager.csv`. A failure leaves `data_manager.csv` as it was, except one while syncing its folder to disk
   after it was replaced (`DatasetNotSyncedError`). The log gets counts only.
+- `status.json` is written last, after the prices, once the dataset is complete: what a reader (the dashboard) watches
+  to know a new build is in place and every file of it written: it is replaced on every build (a reader watches its
+  modification time); it holds the build's summary (counts and dates only). Written even when only the prices
+  failed (the dataset did change; its `prices.ok` is then false); never when the dataset failed, so it always
+  describes the data_manager.csv in place.
 """
 
 from __future__ import annotations
 
 import configparser
 import datetime as dt
-from dataclasses import dataclass
+import json
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from bkfeed import raw_files_handler
@@ -31,6 +37,7 @@ from bkfeed.config import Settings
 OUTPUT_FILE = "data_manager.csv"
 UNMAPPED_FILE = "unmapped_memos.csv"
 PRICES_FILE = "data_market.csv"  # + its side-car data_market_asset_map.csv (MarketManager.to_disk)
+STATUS_FILE = "status.json"  # replaced last: when it changes, a build's files are all in place
 REF_CURRENCY = "USD"  # the prices' currency: the dashboard's reference currency (REF_CURRENCY in its app.py)
 UNMAPPED_COLUMNS = ["MemoSimple", "MemoMapped", "Reason", "Currency", "Count", "Amount"]
 
@@ -64,10 +71,20 @@ class BuildResult:
     unmapped_file: Path
     prices: PricesResult | Exception | None = None  # an Exception: the prices failed (data_market.csv is unchanged,
     # except PricesNotSyncedError)
+    status: Path | Exception | None = None  # status.json, or why it couldn't be written (the dataset is in place)
 
     @property
     def prices_failed(self) -> bool:
         return isinstance(self.prices, Exception)
+
+    @property
+    def status_failed(self) -> bool:
+        return isinstance(self.status, Exception)
+
+    @property
+    def failed(self) -> bool:
+        """A part failed (the prices or status.json): the dataset is in place, but the build must be reported failed."""
+        return self.prices_failed or self.status_failed
 
 
 def load_bkanalysis_config(settings: Settings) -> configparser.ConfigParser:
@@ -113,7 +130,10 @@ def build(settings: Settings, bk_config: configparser.ConfigParser | None = None
       the dataset's assets, in REF_CURRENCY. Without them the dashboard can't value anything after the last
       date of the previous data_market.csv. A failure there (the network, a provider) keeps the previous price files
       and doesn't undo the dataset, which is complete without them. The download caches are cleared first: in
-      `serve` the process lives on between builds, and the caches never expire."""
+      `serve` the process lives on between builds, and the caches never expire.
+    - status.json last, still under the lock, even if the prices failed: a reader seeing it replaced finds every
+      file of that build in place (the reader's rules: bkfeed/DESIGN.md). A failure to write it is returned in
+      `BuildResult.status` (the dataset is in place; a reader just won't notice it until the next build)."""
     import pandas as pd
 
     from bkanalysis.file_io import ReplacedNotSyncedError, write_csv_atomic
@@ -138,17 +158,59 @@ def build(settings: Settings, bk_config: configparser.ConfigParser | None = None
         except ReplacedNotSyncedError as exc:
             raise DatasetNotSyncedError(f"{OUTPUT_FILE} was replaced, but {exc}") from exc
         prices = _build_prices(settings, bk_config, dm)
+        dates = dm.transactions["Date"]
+        result = BuildResult(
+            rows=len(dm.transactions),
+            last_date=dates.max().date() if len(dates) else None,
+            unmapped_transactions=int(unmapped["Count"].sum()) if len(unmapped) else 0,
+            unmapped_memos=int(unmapped["MemoSimple"].nunique()) if len(unmapped) else 0,
+            output=output,
+            unmapped_file=unmapped_file,
+            prices=prices,
+        )
+        return replace(result, status=_write_status(settings, result))
 
-    dates = dm.transactions["Date"]
-    return BuildResult(
-        rows=len(dm.transactions),
-        last_date=dates.max().date() if len(dates) else None,
-        unmapped_transactions=int(unmapped["Count"].sum()) if len(unmapped) else 0,
-        unmapped_memos=int(unmapped["MemoSimple"].nunique()) if len(unmapped) else 0,
-        output=output,
-        unmapped_file=unmapped_file,
-        prices=prices,
-    )
+
+def status_document(result: BuildResult, built_at: dt.datetime) -> dict:
+    """What status.json holds for `result`, built at `built_at` (UTC). Counts and dates only: no memo or amount."""
+    built_at = built_at.astimezone(dt.timezone.utc)
+    prices = result.prices if isinstance(result.prices, PricesResult) else None
+    return {
+        "format": 1,  # changed if a field changes meaning or goes away (adding one doesn't), as the fetch manifest
+        "built_at": built_at.isoformat(timespec="seconds"),
+        "dataset": {"file": OUTPUT_FILE, "rows": result.rows, "last_date": _iso(result.last_date)},
+        "prices": {  # not ok: data_market.csv is the previous build's (or, if only its sync failed, maybe the new one)
+            "file": PRICES_FILE,
+            "ok": prices is not None,
+            "assets": prices.assets if prices else None,
+            "last_date": _iso(prices.last_date) if prices else None,
+        },
+        "unmapped": {"file": UNMAPPED_FILE, "transactions": result.unmapped_transactions,
+                     "memos": result.unmapped_memos},
+    }
+
+
+def _write_status(settings: Settings, result: BuildResult) -> Path | Exception:
+    """status.json for `result`, atomically; the exception instead if it fails."""
+    from bkanalysis.file_io import ReplacedNotSyncedError, write_text_atomic
+
+    path = settings.data_path / STATUS_FILE
+    text = json.dumps(status_document(result, _now()), indent=2) + "\n"
+    try:
+        write_text_atomic(text, path)
+    except ReplacedNotSyncedError:
+        return path  # in place, which is what readers need; only its durability is in doubt, as of the files before
+    except Exception as exc:  # noqa: BLE001 -- the dataset is complete without it; reported, not raised
+        return exc
+    return path
+
+
+def _now() -> dt.datetime:
+    return dt.datetime.now(dt.timezone.utc)
+
+
+def _iso(day: dt.date | None) -> str | None:
+    return day.isoformat() if day else None
 
 
 def _build_prices(settings: Settings, bk_config: configparser.ConfigParser, dm) -> PricesResult | Exception:
@@ -208,4 +270,7 @@ def describe(result: BuildResult | Exception) -> str:
         line += f"; prices FAILED: {describe_error(result.prices)} ({PRICES_FILE} is unchanged)"
     elif result.prices is not None:
         line += f"; prices for {result.prices.assets} asset(s) to {result.prices.last_date} -> {result.prices.output.name}"
+    if result.status_failed:
+        line += (f"; {STATUS_FILE} FAILED: {describe_error(result.status)} (readers won't see this build until the "
+                 f"next one)")
     return line

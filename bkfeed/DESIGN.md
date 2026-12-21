@@ -121,8 +121,8 @@ bkfeed/
   status.py             status(): health of each connection, from the stored files only
   reauth.py             start_reauth(), complete_reauth(): update mode for an existing connection
   build.py              build(): the bkanalysis build (statements + Plaid -> data_manager.csv, unmapped_memos.csv,
-                        then the prices: data_market.csv), unattended, under the fetch lock; describe(): its
-                        one-line outcome
+                        then the prices: data_market.csv, then status.json), unattended, under the fetch lock;
+                        describe(): its one-line outcome
   refresh.py            refresh(): fetch every enabled connection, then build if [bkfeed] build is on;
                         describe(): the one-line outcome per connection
   schedule.py           Schedule: the [schedule] settings (times, days, time zone, retry delay), the scheduled
@@ -170,6 +170,39 @@ A failure there keeps the previous price files and doesn't undo the dataset: the
 FAILED: … (data_market.csv is unchanged)` (or, if only syncing it to disk failed, that the new file may be in
 place) and counts as a failed build (exit 1, logged as an error). The build
 therefore needs network access (Yahoo Finance; also for `[Market] instr_to_preload`).
+Last, still under the lock, it writes `$DATA_PATH/status.json` (atomically): the signal a reader such as the dashboard
+watches to know a new build is complete, since the files above are each replaced atomically but not together. It is
+replaced on every build and holds the build's summary, counts and dates only (`built_at`: when, UTC):
+
+```json
+{
+  "format": 1,
+  "built_at": "2026-12-21T10:00:43+00:00",
+  "dataset": {"file": "data_manager.csv", "rows": 39358, "last_date": "2026-12-18"},
+  "prices": {"file": "data_market.csv", "ok": true, "assets": 94, "last_date": "2026-12-21"},
+  "unmapped": {"file": "unmapped_memos.csv", "transactions": 12, "memos": 11}
+}
+```
+
+It is written even when only the prices failed (`prices.ok` false: `data_market.csv` is the previous one), never when
+the dataset failed, so it always describes the `data_manager.csv` in place. `format` changes only if a field changes
+meaning or goes away. If writing it fails, the line ends `status.json FAILED: …` and the build counts as failed: the
+dataset is in place, but readers won't notice it until the next build.
+
+For a reader (the dashboard): `status.json` marks a finished build, but nothing stops the next build while a reader
+loads, the lock covers writers only. The reader's rules, all from file modification times (one `stat` per file):
+- **Signal.** Reload when `status.json`'s modification time changes: that build's files are all in place. (Not
+  `built_at`, which has whole seconds: two builds can't finish in the same second, a build takes tens of seconds,
+  but the file's time doesn't depend on that.)
+- **Consistent load.** Note the times of `status.json` and of the outputs, load, then check them again: if any
+  changed, a build wrote meanwhile; discard what was loaded and try again at the next check. Loading only starts
+  when no output is newer than `status.json` (otherwise a build is under way).
+- **No signal.** An output newer than `status.json` (or no `status.json` at all) that hasn't changed for a while
+  (10 min; a build writes all its files within a minute or two) is loaded anyway, shown as unconfirmed: a build
+  that stopped before writing `status.json`, an older bkfeed, or files copied by hand from a manual `bkanalysis`
+  run. Until then a running reader keeps what it has; one starting with nothing loads the files as they are.
+- **Prices.** `prices.ok` false: the dataset is new but `data_market.csv` is the previous build's (values after its
+  last date are not current): load the dataset and say the prices are stale (from `data_market.csv`'s last date).
 
 Out of scope: transforming data (that's `bkanalysis`), webhooks, any web server or open port, money movement.
 
@@ -362,7 +395,7 @@ directory (like `bkanalysis`'s `config/config.ini`, see `config_helper.source`).
 
 | Environment variable | Default | What |
 |---|---|---|
-| `DATA_PATH` | `/data` | Dashboard data folder: the build writes `data_manager.csv`, `data_market.csv` + `data_market_asset_map.csv` (same names and default as the dashboard) and `unmapped_memos.csv` here. Must exist; never created |
+| `DATA_PATH` | `/data` | Dashboard data folder: the build writes `data_manager.csv`, `data_market.csv` + `data_market_asset_map.csv` (same names and default as the dashboard), `unmapped_memos.csv`, then `status.json` last, here. Must exist; never created |
 | `PLAID_PATH` | `/plaid` | Raw Plaid files |
 | `SECRETS_PATH` | `/secrets` | Plaid `.env` (client ID + per-environment secrets), token store, token backups |
 
