@@ -17,8 +17,8 @@ runs it alone.
   then `data_manager.csv`. A failure leaves `data_manager.csv` as it was, except one while syncing its folder to disk
   after it was replaced (`DatasetNotSyncedError`). The log gets counts only.
 - `status.json` is written last, after the prices, once the dataset is complete: what a reader (the dashboard) watches
-  to know a new build is in place and every file of it written. A new `build_id` each build; the rest is the
-  build's summary (counts and dates only). Written even when only the prices failed (the dataset did change; its
+  to know a new build is in place and every file of it written: its `built_at` changes on every build; the rest is
+  the build's summary (counts and dates only). Written even when only the prices failed (the dataset did change; its
   `prices.ok` is then false); never when the dataset failed, so it always describes the data_manager.csv in place.
 """
 
@@ -27,7 +27,6 @@ from __future__ import annotations
 import configparser
 import datetime as dt
 import json
-import secrets
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -37,8 +36,7 @@ from bkfeed.config import Settings
 OUTPUT_FILE = "data_manager.csv"
 UNMAPPED_FILE = "unmapped_memos.csv"
 PRICES_FILE = "data_market.csv"  # + its side-car data_market_asset_map.csv (MarketManager.to_disk)
-STATUS_FILE = "status.json"  # written last: a new build_id when a build's files are all in place
-STATUS_FORMAT = 1  # bumped if a field changes meaning or goes away (adding one doesn't)
+STATUS_FILE = "status.json"  # written last: a new built_at when a build's files are all in place
 REF_CURRENCY = "USD"  # the prices' currency: the dashboard's reference currency (REF_CURRENCY in its app.py)
 UNMAPPED_COLUMNS = ["MemoSimple", "MemoMapped", "Reason", "Currency", "Count", "Amount"]
 
@@ -132,7 +130,7 @@ def build(settings: Settings, bk_config: configparser.ConfigParser | None = None
       date of the previous data_market.csv. A failure there (the network, a provider) keeps the previous price files
       and doesn't undo the dataset, which is complete without them. The download caches are cleared first: in
       `serve` the process lives on between builds, and the caches never expire.
-    - status.json last, still under the lock, even if the prices failed: a reader seeing a new build_id finds every
+    - status.json last, still under the lock, even if the prices failed: a reader seeing a new built_at finds every
       file of that build in place. A failure to write it is returned in `BuildResult.status` (the dataset is in
       place; a reader just won't notice it until the next build)."""
     import pandas as pd
@@ -177,9 +175,8 @@ def status_document(result: BuildResult, built_at: dt.datetime) -> dict:
     built_at = built_at.astimezone(dt.timezone.utc)
     prices = result.prices if isinstance(result.prices, PricesResult) else None
     return {
-        "format": STATUS_FORMAT,
-        "build_id": f"{built_at:%Y%m%dT%H%M%SZ}-{secrets.token_hex(4)}",  # unique even for two builds in a second
-        "built_at": built_at.isoformat(timespec="seconds").replace("+00:00", "Z"),
+        "format": 1,  # changed if a field changes meaning or goes away (adding one doesn't), as the fetch manifest
+        "built_at": built_at.isoformat(timespec="seconds"),
         "dataset": {"file": OUTPUT_FILE, "rows": result.rows, "last_date": _iso(result.last_date)},
         "prices": {  # not ok: data_market.csv is the previous build's (or, if only its sync failed, maybe the new one)
             "file": PRICES_FILE,
@@ -197,7 +194,7 @@ def _write_status(settings: Settings, result: BuildResult) -> Path | Exception:
     from bkanalysis.file_io import ReplacedNotSyncedError, write_text_atomic
 
     path = settings.data_path / STATUS_FILE
-    text = json.dumps(status_document(result, dt.datetime.now(dt.timezone.utc)), indent=2) + "\n"
+    text = json.dumps(status_document(result, _now()), indent=2) + "\n"
     try:
         write_text_atomic(text, path)
     except ReplacedNotSyncedError:
@@ -205,6 +202,10 @@ def _write_status(settings: Settings, result: BuildResult) -> Path | Exception:
     except Exception as exc:  # noqa: BLE001 -- the dataset is complete without it; reported, not raised
         return exc
     return path
+
+
+def _now() -> dt.datetime:
+    return dt.datetime.now(dt.timezone.utc)
 
 
 def _iso(day: dt.date | None) -> str | None:

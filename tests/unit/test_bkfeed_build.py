@@ -248,8 +248,7 @@ class TestStatusFile:
         result = build.build(settings, lake_config)
         assert result.status == settings.data_path / "status.json" and not result.failed
         status = read_status(settings)
-        assert status.pop("build_id")
-        built_at = dt.datetime.fromisoformat(status.pop("built_at").replace("Z", "+00:00"))
+        built_at = dt.datetime.fromisoformat(status.pop("built_at"))
         assert abs(dt.datetime.now(dt.timezone.utc) - built_at) < dt.timedelta(minutes=1)
         assert status == {
             "format": 1,
@@ -258,20 +257,23 @@ class TestStatusFile:
             "unmapped": {"file": "unmapped_memos.csv", "transactions": 0, "memos": 0},
         }
 
-    def test_a_new_build_id_every_build(self, settings, lake_config):
+    def test_a_new_built_at_every_build(self, settings, lake_config, monkeypatch):
+        times = iter([dt.datetime(2026, 12, 21, 10, 0, 43, tzinfo=dt.timezone.utc),
+                      dt.datetime(2026, 12, 22, 10, 0, 41, tzinfo=dt.timezone.utc)])
+        monkeypatch.setattr(build, "_now", lambda: next(times))
         build.build(settings, lake_config)
-        first = read_status(settings)["build_id"]
+        first = read_status(settings)["built_at"]
         build.build(settings, lake_config)
-        assert read_status(settings)["build_id"] != first
+        assert (first, read_status(settings)["built_at"]) == ("2026-12-21T10:00:43+00:00", "2026-12-22T10:00:41+00:00")
 
     def test_written_after_every_other_file(self, settings, lake_config):
         build.build(settings, lake_config)
         files = {p.name: p.stat().st_mtime_ns for p in settings.data_path.iterdir()}
         assert files.pop("status.json") >= max(files.values())
 
-    def test_the_id_says_when_in_utc(self):
+    def test_built_at_is_in_utc(self):
         doc = build.status_document(OK, dt.datetime(2026, 12, 21, 5, 0, 43, tzinfo=dt.timezone(dt.timedelta(hours=-5))))
-        assert doc["built_at"] == "2026-12-21T10:00:43Z" and doc["build_id"].startswith("20261221T100043Z-")
+        assert doc["built_at"] == "2026-12-21T10:00:43+00:00"
 
     def test_a_write_failure_keeps_the_dataset_and_fails_the_build(self, settings, lake_config, monkeypatch, capsys):
         def disk_full(text, path, **kwargs):

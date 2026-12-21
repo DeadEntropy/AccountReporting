@@ -338,6 +338,7 @@ class TestWriteTextAtomic:
         assert target.read_bytes() == '{"a": "é"}\r\n'.encode("utf-8")
         assert leftovers(tmp_path) == []
 
+    @pytest.mark.skipif(os.name != "posix", reason="POSIX permissions")
     def test_replaces_an_existing_file_keeping_its_permissions(self, tmp_path):
         target = tmp_path / "status.json"
         target.write_text("old")

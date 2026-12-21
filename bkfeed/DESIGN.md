@@ -171,14 +171,13 @@ FAILED: … (data_market.csv is unchanged)` (or, if only syncing it to disk fail
 place) and counts as a failed build (exit 1, logged as an error). The build
 therefore needs network access (Yahoo Finance; also for `[Market] instr_to_preload`).
 Last, still under the lock, it writes `$DATA_PATH/status.json` (atomically): the signal a reader such as the dashboard
-watches to know a new build is complete, since the files above are each replaced atomically but not together. It
-holds a new `build_id` on every build, `built_at` (UTC) and the build's summary, counts and dates only:
+watches to know a new build is complete, since the files above are each replaced atomically but not together. Its
+`built_at` (UTC) changes on every build; the rest is the build's summary, counts and dates only:
 
 ```json
 {
   "format": 1,
-  "build_id": "20261221T100043Z-3f9a1c2e",
-  "built_at": "2026-12-21T10:00:43Z",
+  "built_at": "2026-12-21T10:00:43+00:00",
   "dataset": {"file": "data_manager.csv", "rows": 39358, "last_date": "2026-12-18"},
   "prices": {"file": "data_market.csv", "ok": true, "assets": 94, "last_date": "2026-12-21"},
   "unmapped": {"file": "unmapped_memos.csv", "transactions": 12, "memos": 11}
@@ -189,6 +188,13 @@ It is written even when only the prices failed (`prices.ok` false: `data_market.
 the dataset failed, so it always describes the `data_manager.csv` in place. `format` changes only if a field changes
 meaning or goes away. If writing it fails, the line ends `status.json FAILED: …` and the build counts as failed: the
 dataset is in place, but readers won't notice it until the next build.
+
+For a reader: `status.json` marks a finished build, but it doesn't stop the next one. A reader that starts loading
+while a later build is writing (e.g. during its price step, ~30 s) can read that build's `data_manager.csv` with the
+previous `data_market.csv`. Two rules keep it consistent:
+- Reload when `built_at` changes, and only then: that build's files are all in place.
+- Before loading, check that no output file is newer than `status.json`; if one is, a build is in progress: wait for
+  its `status.json` (or, if loaded anyway, the reload that `status.json` triggers puts the reader on one build again).
 
 Out of scope: transforming data (that's `bkanalysis`), webhooks, any web server or open port, money movement.
 
