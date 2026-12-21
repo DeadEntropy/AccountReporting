@@ -171,8 +171,8 @@ FAILED: … (data_market.csv is unchanged)` (or, if only syncing it to disk fail
 place) and counts as a failed build (exit 1, logged as an error). The build
 therefore needs network access (Yahoo Finance; also for `[Market] instr_to_preload`).
 Last, still under the lock, it writes `$DATA_PATH/status.json` (atomically): the signal a reader such as the dashboard
-watches to know a new build is complete, since the files above are each replaced atomically but not together. Its
-`built_at` (UTC) changes on every build; the rest is the build's summary, counts and dates only:
+watches to know a new build is complete, since the files above are each replaced atomically but not together. It is
+replaced on every build and holds the build's summary, counts and dates only (`built_at`: when, UTC):
 
 ```json
 {
@@ -189,12 +189,20 @@ the dataset failed, so it always describes the `data_manager.csv` in place. `for
 meaning or goes away. If writing it fails, the line ends `status.json FAILED: …` and the build counts as failed: the
 dataset is in place, but readers won't notice it until the next build.
 
-For a reader: `status.json` marks a finished build, but it doesn't stop the next one. A reader that starts loading
-while a later build is writing (e.g. during its price step, ~30 s) can read that build's `data_manager.csv` with the
-previous `data_market.csv`. Two rules keep it consistent:
-- Reload when `built_at` changes, and only then: that build's files are all in place.
-- Before loading, check that no output file is newer than `status.json`; if one is, a build is in progress: wait for
-  its `status.json` (or, if loaded anyway, the reload that `status.json` triggers puts the reader on one build again).
+For a reader (the dashboard): `status.json` marks a finished build, but nothing stops the next build while a reader
+loads, the lock covers writers only. The reader's rules, all from file modification times (one `stat` per file):
+- **Signal.** Reload when `status.json`'s modification time changes: that build's files are all in place. (Not
+  `built_at`, which has whole seconds: two builds can't finish in the same second, a build takes tens of seconds,
+  but the file's time doesn't depend on that.)
+- **Consistent load.** Note the times of `status.json` and of the outputs, load, then check them again: if any
+  changed, a build wrote meanwhile; discard what was loaded and try again at the next check. Loading only starts
+  when no output is newer than `status.json` (otherwise a build is under way).
+- **No signal.** An output newer than `status.json` (or no `status.json` at all) that hasn't changed for a while
+  (10 min; a build writes all its files within a minute or two) is loaded anyway, shown as unconfirmed: a build
+  that stopped before writing `status.json`, an older bkfeed, or files copied by hand from a manual `bkanalysis`
+  run. Until then a running reader keeps what it has; one starting with nothing loads the files as they are.
+- **Prices.** `prices.ok` false: the dataset is new but `data_market.csv` is the previous build's (values after its
+  last date are not current): load the dataset and say the prices are stale (from `data_market.csv`'s last date).
 
 Out of scope: transforming data (that's `bkanalysis`), webhooks, any web server or open port, money movement.
 
@@ -387,7 +395,7 @@ directory (like `bkanalysis`'s `config/config.ini`, see `config_helper.source`).
 
 | Environment variable | Default | What |
 |---|---|---|
-| `DATA_PATH` | `/data` | Dashboard data folder: the build writes `data_manager.csv`, `data_market.csv` + `data_market_asset_map.csv` (same names and default as the dashboard) `unmapped_memos.csv`, then `status.json` last, here. Must exist; never created |
+| `DATA_PATH` | `/data` | Dashboard data folder: the build writes `data_manager.csv`, `data_market.csv` + `data_market_asset_map.csv` (same names and default as the dashboard), `unmapped_memos.csv`, then `status.json` last, here. Must exist; never created |
 | `PLAID_PATH` | `/plaid` | Raw Plaid files |
 | `SECRETS_PATH` | `/secrets` | Plaid `.env` (client ID + per-environment secrets), token store, token backups |
 

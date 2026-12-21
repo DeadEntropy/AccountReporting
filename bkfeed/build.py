@@ -17,9 +17,10 @@ runs it alone.
   then `data_manager.csv`. A failure leaves `data_manager.csv` as it was, except one while syncing its folder to disk
   after it was replaced (`DatasetNotSyncedError`). The log gets counts only.
 - `status.json` is written last, after the prices, once the dataset is complete: what a reader (the dashboard) watches
-  to know a new build is in place and every file of it written: its `built_at` changes on every build; the rest is
-  the build's summary (counts and dates only). Written even when only the prices failed (the dataset did change; its
-  `prices.ok` is then false); never when the dataset failed, so it always describes the data_manager.csv in place.
+  to know a new build is in place and every file of it written: it is replaced on every build (a reader watches its
+  modification time); it holds the build's summary (counts and dates only). Written even when only the prices
+  failed (the dataset did change; its `prices.ok` is then false); never when the dataset failed, so it always
+  describes the data_manager.csv in place.
 """
 
 from __future__ import annotations
@@ -36,7 +37,7 @@ from bkfeed.config import Settings
 OUTPUT_FILE = "data_manager.csv"
 UNMAPPED_FILE = "unmapped_memos.csv"
 PRICES_FILE = "data_market.csv"  # + its side-car data_market_asset_map.csv (MarketManager.to_disk)
-STATUS_FILE = "status.json"  # written last: a new built_at when a build's files are all in place
+STATUS_FILE = "status.json"  # replaced last: when it changes, a build's files are all in place
 REF_CURRENCY = "USD"  # the prices' currency: the dashboard's reference currency (REF_CURRENCY in its app.py)
 UNMAPPED_COLUMNS = ["MemoSimple", "MemoMapped", "Reason", "Currency", "Count", "Amount"]
 
@@ -130,9 +131,9 @@ def build(settings: Settings, bk_config: configparser.ConfigParser | None = None
       date of the previous data_market.csv. A failure there (the network, a provider) keeps the previous price files
       and doesn't undo the dataset, which is complete without them. The download caches are cleared first: in
       `serve` the process lives on between builds, and the caches never expire.
-    - status.json last, still under the lock, even if the prices failed: a reader seeing a new built_at finds every
-      file of that build in place. A failure to write it is returned in `BuildResult.status` (the dataset is in
-      place; a reader just won't notice it until the next build)."""
+    - status.json last, still under the lock, even if the prices failed: a reader seeing it replaced finds every
+      file of that build in place (the reader's rules: bkfeed/DESIGN.md). A failure to write it is returned in
+      `BuildResult.status` (the dataset is in place; a reader just won't notice it until the next build)."""
     import pandas as pd
 
     from bkanalysis.file_io import ReplacedNotSyncedError, write_csv_atomic
