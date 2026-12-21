@@ -1,4 +1,5 @@
-"""Tests for bkanalysis.file_io.write_csv_atomic: complete or not at all, permissions kept, symlinks followed."""
+"""Tests for bkanalysis.file_io.write_csv_atomic (and write_text_atomic, which shares its core): complete or not at
+all, permissions kept, symlinks followed."""
 
 import errno
 import os
@@ -11,7 +12,7 @@ import pandas as pd
 import pytest
 
 from bkanalysis import file_io
-from bkanalysis.file_io import TMP_MARKER, ReplacedNotSyncedError, write_csv_atomic
+from bkanalysis.file_io import TMP_MARKER, ReplacedNotSyncedError, write_csv_atomic, write_text_atomic
 
 DF = pd.DataFrame({"Date": ["2026-01-02", "2026-01-03"], "Amount": [1.5, -2.0], "Memo": ["CAFÉ", "SHOP, INC"]})
 
@@ -328,3 +329,30 @@ def test_folder_sync_storage_error_is_raised_saying_the_file_was_replaced(tmp_pa
     with pytest.raises(ReplacedNotSyncedError, match="was replaced"):  # an OSError
         write_csv_atomic(DF, tmp_path / "out.csv", index=False)
     assert pd.read_csv(tmp_path / "out.csv").equals(DF)
+
+
+class TestWriteTextAtomic:
+    def test_writes_the_text_exactly(self, tmp_path):
+        target = tmp_path / "status.json"
+        write_text_atomic('{"a": "é"}\r\n', target)
+        assert target.read_bytes() == '{"a": "é"}\r\n'.encode("utf-8")
+        assert leftovers(tmp_path) == []
+
+    def test_replaces_an_existing_file_keeping_its_permissions(self, tmp_path):
+        target = tmp_path / "status.json"
+        target.write_text("old")
+        os.chmod(target, 0o640)
+        write_text_atomic("new", target)
+        assert target.read_text() == "new" and stat.S_IMODE(target.stat().st_mode) == 0o640
+
+    def test_failure_keeps_the_old_file_and_removes_the_temporary_one(self, tmp_path, monkeypatch):
+        target = tmp_path / "status.json"
+        target.write_text("old")
+
+        def broken(tmp):
+            raise OSError("disk full")
+
+        monkeypatch.setattr(file_io, "_fsync_file", broken)
+        with pytest.raises(OSError, match="disk full"):
+            write_text_atomic("new", target)
+        assert target.read_text() == "old" and leftovers(tmp_path) == []

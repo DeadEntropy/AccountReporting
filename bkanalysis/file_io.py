@@ -3,7 +3,8 @@
 The outputs (data_manager.csv, data_market.csv...) and the mapping files are read by other processes (the dashboard,
 the next build) and may be written by more than one (a scheduled build, a manual run). A plain `to_csv` truncates the
 file first: a reader can see it half-written, and a crash leaves it truncated. `write_csv_atomic` writes a hidden
-temporary file next to the target, then renames it over the target in one step.
+temporary file next to the target, then renames it over the target in one step; `write_text_atomic` does the
+same for a text file (the build's status.json).
 """
 
 from __future__ import annotations
@@ -41,6 +42,22 @@ def write_csv_atomic(data, path, **to_csv_kwargs) -> None:
     requested = os.path.expanduser(os.fspath(path))
     if "compression" not in to_csv_kwargs:  # from the name asked for, as pandas would (a symlink's target may differ)
         to_csv_kwargs["compression"] = infer_compression(requested, "infer")
+    _replace_atomically(requested, lambda tmp: data.to_csv(tmp, **to_csv_kwargs))
+
+
+def write_text_atomic(text: str, path, encoding: str = "utf-8") -> None:
+    """Write the string `text` to the file `path`, replacing it in one step, like `write_csv_atomic` (same guarantees:
+    old or new file, never a mix; permissions, ACL and group kept; symlink followed; `~` expanded)."""
+
+    def write(tmp: Path) -> None:
+        with open(tmp, "w", encoding=encoding, newline="") as f:
+            f.write(text)
+
+    _replace_atomically(os.path.expanduser(os.fspath(path)), write)
+
+
+def _replace_atomically(requested: str, write) -> None:
+    """Replace the file `requested` with what `write(tmp)` writes into a hidden temporary file in the same folder."""
     target = Path(os.path.realpath(requested))
     folder = target.parent
     tmp = folder / f".{secrets.token_hex(6)}{TMP_MARKER}{target.name}"
@@ -53,12 +70,12 @@ def write_csv_atomic(data, path, **to_csv_kwargs) -> None:
     try:
         if existing is not None:
             # Replacing a file: the temporary one is created empty, owner-only and with the target's group BEFORE any
-            # data is written (pandas then writes into it, keeping those), so a file others can't read is never
+            # data is written (`write` then writes into it, keeping those), so a file others can't read is never
             # readable by them, even briefly. Its permissions are copied once the data is on disk.
             _create_owner_only(tmp)
             _set_group(tmp, existing.st_gid)
-        data.to_csv(tmp, **to_csv_kwargs)
-        _fsync_file(tmp)  # to_csv has closed it: force its content to disk before it replaces the target
+        write(tmp)
+        _fsync_file(tmp)  # `write` has closed it: force its content to disk before it replaces the target
         if existing is not None:
             _copy_acl(target, tmp)
             os.chmod(tmp, stat.S_IMODE(existing.st_mode))

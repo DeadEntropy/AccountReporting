@@ -1,6 +1,7 @@
 """The build step of bkfeed (build.py) and how refresh, the CLI and the scheduler report it. Made-up data."""
 
 import datetime as dt
+import json
 import logging
 
 import pandas as pd
@@ -62,7 +63,7 @@ class TestBuild:
     def test_writes_the_dataset_and_an_empty_unmapped_list(self, settings, lake_config):
         result = build.build(settings, lake_config)
         assert outputs(settings) == ["data_manager.csv", "data_market.csv", "data_market_asset_map.csv",
-                                     "unmapped_memos.csv"]
+                                     "status.json", "unmapped_memos.csv"]
         df = pd.read_csv(settings.data_path / "data_manager.csv")
         assert len(df) == result.rows == 4
         assert result.last_date == dt.date(2026, 11, 4)
@@ -101,8 +102,9 @@ class TestBuild:
         monkeypatch.setattr(DataManager, "load_data_from_disk", locked("read", DataManager.load_data_from_disk))
         monkeypatch.setattr(DataManager, "to_disk", locked("write", DataManager.to_disk))
         monkeypatch.setattr(MarketManager, "to_disk", locked("prices", MarketManager.to_disk))
+        monkeypatch.setattr(build, "_write_status", locked("status", build._write_status))
         build.build(settings, lake_config)
-        assert seen == ["read", "write", "prices"]
+        assert seen == ["read", "write", "prices", "status"]
         with raw_files_handler.fetch_lock(settings.plaid_path):  # released afterwards
             pass
 
@@ -119,6 +121,7 @@ class TestBuild:
             build.build(settings, lake_config)
         assert (settings.data_path / "data_manager.csv").read_text() == "previous\n"
         assert "(data_manager.csv is unchanged)" in build.describe(failure.value)
+        assert "status.json" not in outputs(settings)
 
     def test_rebuilds_the_prices_for_the_dataset_in_usd(self, settings, lake_config):
         result = build.build(settings, lake_config)
@@ -145,6 +148,9 @@ class TestBuild:
         assert "(data_market.csv is unchanged)" in line
         assert cli._print_build(result) == 1 and "prices FAILED" in capsys.readouterr().err
         assert refresh.RefreshResult(fetches=[], build=result).build_failed
+        status = read_status(settings)  # the dataset changed: readers must still see the new build
+        assert status["prices"] == {"file": "data_market.csv", "ok": False, "assets": None, "last_date": None}
+        assert status["dataset"]["rows"] == 4
 
     def test_every_build_downloads_fresh_prices(self, settings, lake_config, monkeypatch):
         from bkanalysis.market import market_prices
@@ -231,6 +237,63 @@ class TestBuild:
             build.build(settings, lake_config)
         line = build.describe(failure.value)
         assert "may not be on disk yet" in line and "is unchanged" not in line
+
+
+def read_status(settings):
+    return json.loads((settings.data_path / "status.json").read_text(encoding="utf-8"))
+
+
+class TestStatusFile:
+    def test_describes_the_build(self, settings, lake_config):
+        result = build.build(settings, lake_config)
+        assert result.status == settings.data_path / "status.json" and not result.failed
+        status = read_status(settings)
+        assert status.pop("build_id")
+        built_at = dt.datetime.fromisoformat(status.pop("built_at").replace("Z", "+00:00"))
+        assert abs(dt.datetime.now(dt.timezone.utc) - built_at) < dt.timedelta(minutes=1)
+        assert status == {
+            "format": 1,
+            "dataset": {"file": "data_manager.csv", "rows": 4, "last_date": "2026-11-04"},
+            "prices": {"file": "data_market.csv", "ok": True, "assets": 1, "last_date": "2026-11-05"},
+            "unmapped": {"file": "unmapped_memos.csv", "transactions": 0, "memos": 0},
+        }
+
+    def test_a_new_build_id_every_build(self, settings, lake_config):
+        build.build(settings, lake_config)
+        first = read_status(settings)["build_id"]
+        build.build(settings, lake_config)
+        assert read_status(settings)["build_id"] != first
+
+    def test_written_after_every_other_file(self, settings, lake_config):
+        build.build(settings, lake_config)
+        files = {p.name: p.stat().st_mtime_ns for p in settings.data_path.iterdir()}
+        assert files.pop("status.json") >= max(files.values())
+
+    def test_the_id_says_when_in_utc(self):
+        doc = build.status_document(OK, dt.datetime(2026, 12, 21, 5, 0, 43, tzinfo=dt.timezone(dt.timedelta(hours=-5))))
+        assert doc["built_at"] == "2026-12-21T10:00:43Z" and doc["build_id"].startswith("20261221T100043Z-")
+
+    def test_a_write_failure_keeps_the_dataset_and_fails_the_build(self, settings, lake_config, monkeypatch, capsys):
+        def disk_full(text, path, **kwargs):
+            raise OSError("No space left on device")
+
+        monkeypatch.setattr("bkanalysis.file_io.write_text_atomic", disk_full)
+        result = build.build(settings, lake_config)
+        assert result.status_failed and result.failed and not result.prices_failed
+        assert "status.json" not in outputs(settings) and "data_manager.csv" in outputs(settings)
+        line = build.describe(result)
+        assert line.startswith("ok build: 4 rows") and "status.json FAILED: OSError" in line
+        assert cli._print_build(result) == 1 and "status.json FAILED" in capsys.readouterr().err
+        assert refresh.RefreshResult(fetches=[], build=result).build_failed
+
+    def test_a_failed_sync_after_replacing_it_is_not_a_failure(self, settings, lake_config, monkeypatch):
+        from bkanalysis.file_io import ReplacedNotSyncedError
+
+        def replaced_not_synced(text, path, **kwargs):
+            raise ReplacedNotSyncedError(5, "the file was replaced, but its folder couldn't be synced to disk", "/data")
+
+        monkeypatch.setattr("bkanalysis.file_io.write_text_atomic", replaced_not_synced)
+        assert not build.build(settings, lake_config).failed
 
 
 class TestBkanalysisConfig:

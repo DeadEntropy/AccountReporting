@@ -60,10 +60,10 @@ def _cmd_refresh(settings: config.Settings, args: argparse.Namespace, command_pr
 
 
 def _print_build(result) -> int:
-    """The build's one line (a failure, also of the prices only, on stderr); 1 if anything failed."""
+    """The build's one line (a failure, also of a part only, on stderr); 1 if anything failed."""
     from bkfeed import build
 
-    failed = isinstance(result, Exception) or result.prices_failed
+    failed = isinstance(result, Exception) or result.failed
     print(f"  {build.describe(result)}", file=sys.stderr if failed else sys.stdout)
     return 1 if failed else 0
 
