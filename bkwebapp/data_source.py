@@ -9,6 +9,8 @@ they use the files' modification times only, one `stat` per file per check:
   loaded is thrown away and the next check tries again.
 - No signal: outputs newer than status.json (or no status.json: an older pipeline, a manual copy, a build that
   stopped before the end) are loaded once they haven't changed for SETTLE_SECONDS, marked unconfirmed.
+- What is loaded is the set of files the check admitted: if they changed before the load began, nothing is loaded
+  and the next check decides again (signalled, or settled).
 - A load that fails (a broken file) keeps the current data and isn't retried until the files change again.
 
 A load builds a new `Snapshot` (managers and their caches) to the side and then replaces `DataSource.current` in one
@@ -24,6 +26,7 @@ import logging
 import os
 import threading
 import time
+import uuid
 from dataclasses import dataclass, field
 from typing import Callable
 
@@ -85,13 +88,16 @@ def read_status(data_path: str) -> dict | None:
 class Snapshot:
     """One loaded build: the managers, the caches computed from them, and what is known about the build."""
 
-    version: int  # 1 for the data loaded at startup, +1 at each reload
+    version: int  # 1 for the data loaded at startup, +1 at each reload (logs and tests)
     transformation_manager: object
     figure_manager: object
     fingerprint: Fingerprint
     status: dict | None  # status.json as read with the files (None: missing or unreadable)
     confirmed: bool  # loaded on the pipeline's signal (False: no status.json, or outputs newer than it)
     loaded_at: dt.datetime
+    # unique per snapshot, across restarts (a restarted process numbers its first load 1 again): what a page records
+    # to know whether the data changed since it was rendered
+    token: str = field(default_factory=lambda: uuid.uuid4().hex)
     salary_cache: dict = field(default_factory=dict)  # per year, filled by the callbacks
     category_cache: dict = field(default_factory=dict)  # per year, filled by the callbacks
 
@@ -164,16 +170,16 @@ class DataSource:
                     return False
                 if now - self._pending[1] < self._settle_seconds:
                     return False
-            return self._reload()
+            return self._reload(fp)
 
-    def _reload(self) -> bool:
+    def _reload(self, admitted: Fingerprint) -> bool:
         try:
-            snapshot = self._build_snapshot()
+            snapshot = self._build_snapshot(admitted)
         except FilesChangedError:
             log.info("The data files changed while loading; trying again at the next check.")
             return False
         except Exception:  # noqa: BLE001 -- keep serving the current data; the cause goes to the log
-            self._failed = fingerprint(self.data_path)
+            self._failed = admitted  # these files: newer ones, written meanwhile, stay eligible
             log.exception("Reloading the data failed; keeping the data loaded at %s", self._loaded_at())
             return False
         self._pending, self._failed = None, None
@@ -182,11 +188,17 @@ class DataSource:
                  "signalled" if snapshot.confirmed else "UNCONFIRMED", snapshot.last_date, snapshot.prices_last_date)
         return True
 
-    def _build_snapshot(self, allow_changes: bool = False) -> Snapshot:
+    def _build_snapshot(self, admitted: Fingerprint | None = None, allow_changes: bool = False) -> Snapshot:
+        """Load the files; `admitted`: the files `check` found ready, which must still be the ones there.
+        FilesChangedError if they changed (before or during the load), unless `allow_changes` (the last startup
+        attempt: then the snapshot is unconfirmed)."""
         before = fingerprint(self.data_path)
+        if admitted is not None and before != admitted:
+            raise FilesChangedError("the data files changed since they were checked")
         status = read_status(self.data_path)
         transformation_manager, figure_manager = self._load()
-        if not allow_changes and fingerprint(self.data_path) != before:
+        after = fingerprint(self.data_path)
+        if not allow_changes and after != before:
             raise FilesChangedError("the data files changed while loading")
         snapshot = Snapshot(
             version=self.current.version + 1 if self.current else 1,
@@ -194,7 +206,7 @@ class DataSource:
             figure_manager=figure_manager,
             fingerprint=before,
             status=status,
-            confirmed=is_signalled(before) and status is not None,
+            confirmed=after == before and is_signalled(before) and status is not None,
             loaded_at=dt.datetime.now(dt.timezone.utc),
         )
         if self._warm is not None:

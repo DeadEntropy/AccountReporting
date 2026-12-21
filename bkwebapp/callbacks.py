@@ -88,6 +88,13 @@ def prepare_salary(snapshot: Snapshot, salary_settings: SalarySettings, selected
     return snapshot.salary_cache[selected_year]
 
 
+def clicked_asset(table_rows, row_idx):
+    """The AssetMapped of the clicked row of the capital table, None if there is none (out of range, no data)."""
+    if not table_rows or row_idx is None or not 0 <= row_idx < len(table_rows):
+        return None
+    return table_rows[row_idx].get("AssetMapped")
+
+
 def register_callbacks(app, source: DataSource, salary_settings: SalarySettings):
     """registers the callbacks of the dash app, and returns them keyed by name for profiling/tests.
 
@@ -220,22 +227,23 @@ def register_callbacks(app, source: DataSource, salary_settings: SalarySettings)
         Output("capital_fig", "figure"),
         Input("capital_tbl", "active_cell"),  # fires on click
         State("capital_tbl", "derived_virtual_indices"),
+        State("capital_tbl", "data"),
         State("year-dropdown", "value"),
     )
-    def update_capital(active_cell, derived_virtual_indices, selected_year):
+    def update_capital(active_cell, derived_virtual_indices, table_rows, selected_year):
         """Callback to re-plot the 'Capital Gain Breakdown' chart for the clicked asset."""
         if not active_cell:
             # no click yet -> do not change graph
             raise exceptions.PreventUpdate
 
         flow_range = get_flow_range(selected_year)
-        # active_cell["row"] is a position in the rendered rows, while row_idx_to_plot indexes the
-        # freshly computed frame in its original order. They only coincide while the table is
-        # neither sorted nor filtered; derived_virtual_indices maps the view position back.
+        # active_cell["row"] is a position in the rendered rows; derived_virtual_indices maps it back to the
+        # table's data (they differ once the table is sorted or filtered). The asset is then plotted by name: the
+        # table may come from earlier data than the current snapshot, where the same position is another asset.
         row_idx = resolve_row_index(active_cell["row"], derived_virtual_indices)
+        asset = clicked_asset(table_rows, row_idx)
 
-        # re-build plot base on the new selected row
-        fig = source.current.figure_manager.get_capital_gain_brkdn(date_range=flow_range, row_idx_to_plot=row_idx)[1]
+        fig = source.current.figure_manager.get_capital_gain_brkdn(date_range=flow_range, asset_to_plot=asset)[1]
         return fig
 
     @app.callback(
@@ -270,9 +278,9 @@ def register_callbacks(app, source: DataSource, salary_settings: SalarySettings)
         Input("data-check", "n_intervals"),
         State("data-version", "data"),
     )
-    def update_data_status(_n_intervals, page_version):
+    def update_data_status(_n_intervals, page_token):
         """How fresh the data is, and whether newer data was loaded since the page was (every STATUS_CHECK_MS)."""
-        return data_status.render(source.current, page_version)
+        return data_status.render(source.current, page_token)
 
     return {
         "update_data_status": update_data_status,

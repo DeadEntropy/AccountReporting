@@ -57,7 +57,7 @@ def create_app(watch: bool = False):
 
     def serve_layout():
         """Built on each page load, from the data loaded at that moment: a reload brings the new data's years and
-        categories, and records its version (the data-status line compares it with the current one)."""
+        categories, and records its token (the data-status line compares it with the current one's)."""
         snapshot = source.current
         default_year = datetime.today().year
         categories = prepare_categories(snapshot, default_year)
@@ -66,7 +66,7 @@ def create_app(watch: bool = False):
             [
                 get_title(),
                 # outside dcc.Loading: its periodic update must not blur the page
-                get_data_status(snapshot.version),
+                get_data_status(snapshot.token),
                 html.Hr(style={"borderTop": "2px solid", "marginTop": "10px", "marginBottom": "10px"}),
                 dcc.Loading(
                     id="loading-indicator",

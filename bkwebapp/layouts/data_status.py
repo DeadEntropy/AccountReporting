@@ -9,11 +9,11 @@ from dash import dcc, html
 STATUS_CHECK_MS = 120_000  # how often an open page asks for the data status (one small callback)
 
 
-def get_data_status(version):
-    """The line's container, the page's data version (what the page was rendered with) and the timer."""
+def get_data_status(token):
+    """The line's container, the token of the data the page was rendered with, and the timer."""
     return html.Div(
         [
-            dcc.Store(id="data-version", data=version),
+            dcc.Store(id="data-version", data=token),
             dcc.Interval(id="data-check", interval=STATUS_CHECK_MS),
             html.Div(id="data-status", className="text-center small text-muted"),
         ]
@@ -26,8 +26,8 @@ def _local(when_iso):
     return f"{when:%Y-%m-%d %H:%M %Z}"
 
 
-def render(snapshot, page_version):
-    """The line's content for the current snapshot, seen from a page rendered with `page_version`."""
+def render(snapshot, page_token):
+    """The line's content for the current snapshot, seen from a page rendered with the snapshot `page_token`."""
     if snapshot is None:
         return "No data loaded."
     facts = [f"Transactions to {snapshot.last_date}", f"prices to {snapshot.prices_last_date}"]
@@ -44,7 +44,7 @@ def render(snapshot, page_version):
     for warning in warnings:
         children.append(dbc.Badge(warning, color="warning", text_color="dark", className="ms-2"))
 
-    if page_version is not None and snapshot.version != page_version:
+    if page_token is not None and snapshot.token != page_token:
         children.append(
             dbc.Alert(
                 ["New data has been loaded. ", html.A("Reload the page", href="", className="alert-link"),

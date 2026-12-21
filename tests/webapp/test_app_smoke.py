@@ -113,9 +113,11 @@ def test_every_callback_renders(dashboard, year):
         assert callbacks["update_tab_2"](year, value) is not None
     assert callbacks["update_tab_3"](year) is not None
     assert callbacks["update_tab_4"](year) is not None
-    assert callbacks["update_capital"]({"row": 0, "column": 0, "column_id": "Asset Code"}, None, year) is not None
+    click = {"row": 0, "column": 0, "column_id": "Asset Code"}
+    assert callbacks["update_capital"](click, None, [{"AssetMapped": "VTI"}], year) is not None
+    assert callbacks["update_capital"](click, None, [{"AssetMapped": "SOLD SINCE"}], year) is not None  # -> largest
     with pytest.raises(exceptions.PreventUpdate):
-        callbacks["update_capital"](None, None, year)
+        callbacks["update_capital"](None, None, None, year)
 
 
 def _tab_2_arguments(dashboard, monkeypatch, year, category):
@@ -151,6 +153,29 @@ def test_tab_2_renders_without_a_category(dashboard, monkeypatch):
 
 def test_data_status_line_renders(dashboard):
     _, callbacks = dashboard
-    line = callbacks["update_data_status"](None, 1)
+    page = app_layout_token(dashboard)
+    line = callbacks["update_data_status"](None, page)
     assert "Transactions to" in str(line) and "New data" not in str(line)
-    assert "New data has been loaded" in str(callbacks["update_data_status"](3, 0))  # a page from older data
+    assert "New data has been loaded" in str(callbacks["update_data_status"](3, "an-older-snapshot"))
+
+
+def app_layout_token(dashboard):
+    """The data token a freshly loaded page records."""
+    app, _ = dashboard
+    layout = app.layout().to_plotly_json()
+
+    def find(node):
+        if isinstance(node, dict):
+            props = node.get("props", {})
+            if props.get("id") == "data-version":
+                return props["data"]
+            node = props.get("children")
+        if hasattr(node, "to_plotly_json"):
+            return find(node.to_plotly_json())
+        for child in node if isinstance(node, list) else []:
+            found = find(child)
+            if found is not None:
+                return found
+        return None
+
+    return find(layout)

@@ -154,6 +154,18 @@ class TestStartup:
         assert loader.loads == 4 and snap is not None  # 3 attempts, then one kept as it is
         assert not snap.confirmed
 
+    def test_the_last_startup_attempt_is_unconfirmed_if_the_files_changed(self, folder, loader):
+        """Loads 1-3 see a build writing (the 3rd ends with it finished); the last, accepted as it is, starts on that
+        finished build but the next one writes during it: it must not be shown as confirmed."""
+        folder.build(at=0)
+        steps = {1: lambda: folder.write("data_manager.csv", at=10),
+                 2: lambda: folder.write("data_manager.csv", at=20),
+                 3: lambda: folder.build(at=100),
+                 4: lambda: folder.write("data_manager.csv", at=300)}
+        loader.during = lambda: steps[loader.loads]()
+        snap = DataSource(loader, str(folder.path)).load_initial(attempts=3)
+        assert loader.loads == 4 and not snap.confirmed
+
     def test_warms_the_new_snapshot(self, folder, loader):
         folder.build(at=0)
         snap = DataSource(loader, str(folder.path), warm=lambda s: s.category_cache.update({2026: ["x"]})).load_initial()
@@ -230,6 +242,39 @@ class TestCheck:
         folder.build(at=200)
         assert source.check() and source.current.version == 2
 
+    def test_files_changed_after_the_check_wait_for_their_own(self, source, folder, loader, clock, monkeypatch):
+        """The check admits a finished build; the next build starts writing before the load begins: its partial
+        files must wait for their signal (or to settle), not be loaded as a new baseline."""
+        folder.build(at=100)
+        real = data_source.fingerprint
+        calls = []
+
+        def next_build_starts_after_the_check(path):
+            calls.append(path)
+            if len(calls) == 2:  # the load's own fingerprint, right after check's
+                folder.write("data_manager.csv", at=200)
+            return real(path)
+
+        monkeypatch.setattr(data_source, "fingerprint", next_build_starts_after_the_check)
+        assert not source.check() and loader.loads == 1 and source.current.version == 1
+        monkeypatch.setattr(data_source, "fingerprint", real)
+        clock.now = 10
+        assert not source.check()  # unsignalled: settling
+        clock.now = 700
+        assert source.check() and not source.current.confirmed
+
+    def test_a_failed_load_does_not_block_files_written_meanwhile(self, source, folder, loader):
+        folder.build(at=100)
+
+        def fails_while_the_next_build_lands():
+            folder.build(at=200)
+            raise ValueError("broken csv")
+
+        loader.during = fails_while_the_next_build_lands
+        assert not source.check()
+        loader.during = None
+        assert source.check() and source.current.version == 2 and source.current.confirmed
+
     def test_a_snapshot_in_use_is_never_changed_by_a_reload(self, source, folder):
         in_use = source.current
         folder.build(at=100)
@@ -265,16 +310,25 @@ def texts(children):
 class TestDataStatusLine:
     def test_says_how_fresh_the_data_is(self, source, monkeypatch):
         monkeypatch.setenv("TZ", "UTC")
-        text = texts(data_status.render(source.current, 1))
+        text = texts(data_status.render(source.current, source.current.token))
         assert "Transactions to 2026-12-18" in text and "prices to 2026-12-21" in text
         assert "built 2026-12-21" in text
         assert "New data" not in text and "unconfirmed" not in text and "not updated" not in text
 
     def test_offers_a_reload_when_newer_data_was_loaded(self, source, folder):
+        page = source.current.token
         folder.build(at=100)
         source.check()
-        assert "New data has been loaded" in texts(data_status.render(source.current, 1))
-        assert "New data" not in texts(data_status.render(source.current, 2))
+        assert "New data has been loaded" in texts(data_status.render(source.current, page))
+        assert "New data" not in texts(data_status.render(source.current, source.current.token))
+
+    def test_offers_a_reload_after_a_restart(self, folder, loader):
+        """A restarted process numbers its first snapshot 1 again: the page compares tokens, not versions."""
+        folder.build(at=0)
+        before_restart = DataSource(loader, str(folder.path)).load_initial()
+        after_restart = DataSource(loader, str(folder.path)).load_initial()
+        assert before_restart.version == after_restart.version == 1
+        assert "New data has been loaded" in texts(data_status.render(after_restart, before_restart.token))
 
     def test_flags_unconfirmed_data_and_stale_prices(self, folder, loader):
         folder.build(at=0, prices_ok=False)

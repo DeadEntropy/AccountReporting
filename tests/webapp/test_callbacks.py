@@ -1,8 +1,10 @@
 import unittest
 from datetime import datetime
 
-from bkwebapp.callbacks import get_flow_range, get_value_dates, previous_month, reconcile_category, resolve_row_index
+from bkwebapp.callbacks import (clicked_asset, get_flow_range, get_value_dates, previous_month, reconcile_category,
+                                resolve_row_index)
 from bkwebapp import defaults
+from bkwebapp.layouts.control_panel import year_options
 
 
 class TestCallbacks(unittest.TestCase):
@@ -37,7 +39,7 @@ class TestReconcileCategory(unittest.TestCase):
 
 
 class TestResolveRowIndex(unittest.TestCase):
-    """active_cell["row"] is a view position; row_idx_to_plot indexes the unsorted source frame."""
+    """active_cell["row"] is a view position; derived_virtual_indices maps it to the table's data."""
 
     def test_maps_view_position_through_sorted_order(self):
         self.assertEqual(resolve_row_index(0, [3, 1, 2, 0]), 3)
@@ -52,7 +54,22 @@ class TestResolveRowIndex(unittest.TestCase):
         self.assertEqual(resolve_row_index(5, [3, 1, 2, 0]), 5)
 
 
+class TestClickedAsset(unittest.TestCase):
+    ROWS = [{"AssetMapped": "AAPL"}, {"AssetMapped": "MSFT"}, {"AssetMapped": "Total"}]
+
+    def test_the_asset_of_the_row(self):
+        self.assertEqual(clicked_asset(self.ROWS, 1), "MSFT")
+
+    def test_none_without_a_row(self):
+        self.assertIsNone(clicked_asset(self.ROWS, 3))
+        self.assertIsNone(clicked_asset(self.ROWS, None))
+        self.assertIsNone(clicked_asset(None, 0))
+
+
 class TestDefaults(unittest.TestCase):
-    def test_year_dropdown_always_offers_the_current_year(self):
-        """DEFAULT_YEAR is datetime.today().year, and the year dropdown is clearable=False."""
-        self.assertIn(datetime.today().year, defaults.YEARS)
+    def test_year_dropdown_always_offers_its_default_year(self):
+        """The default is the year the page is built in, and the year dropdown is clearable=False: the options are
+        built with it, so a server running over New Year still offers it."""
+        self.assertEqual(year_options(2027)[-1], 2027)
+        self.assertEqual(year_options(2027)[0], defaults.FIRST_YEAR)
+        self.assertIn(datetime.today().year, year_options(datetime.today().year))
