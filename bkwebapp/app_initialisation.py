@@ -15,12 +15,17 @@ def read_config():
     return config
 
 
+def get_data_path():
+    """The folder of the data files (DATA_PATH, default /data): the pipeline's output folder."""
+    return os.getenv("DATA_PATH", "/data")
+
+
 def initialize_managers(ref_currency: str, config=None):
     """initialise the managers, from `config` or else the config.ini read here"""
     if config is None:
         config = read_config()
 
-    data_path = os.getenv("DATA_PATH", "/data")
+    data_path = get_data_path()
 
     data_manager = DataManager(config)
     print(f"Reading Data from {os.path.abspath(data_path)}.")

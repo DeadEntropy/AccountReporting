@@ -42,6 +42,8 @@ passes. CI doesn't measure coverage.
 - Test files: `tests/unit/test_*.py` (`bkanalysis`, `bkfeed`) and `tests/webapp/test_*.py` (`bkwebapp`); classes
   `Test*`; functions `test_*`.
 - `tests/webapp/test_app_smoke.py` builds the whole dashboard over a small synthetic data set and runs every callback.
+  `tests/webapp/test_data_source.py` covers the reload of new builds (made-up files, modification times set by hand,
+  a fake clock: no waiting) and the data-status line.
   Tests marked `integration` in `tests/webapp/` read the real data and are skipped without it (CI); to run them, set
   `BK_DATA_ROOT` (where `config/config.ini` is) and `DATA_PATH` (where `data_manager.csv` is), read-only. The
   salary tests also need the `[Salary]` section of that config; they check that the figures are consistent, not the

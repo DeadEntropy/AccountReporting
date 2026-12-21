@@ -26,11 +26,12 @@ yahoo finance / files   ──> bkanalysis MarketManager      ──> data_marke
                               bkwebapp.app (Dash) ── managers from bkanalysis
 ```
 
-- `app.py` — `create_app()` initialises the managers, builds the layout and registers the callbacks; `main()` (the `bkwebapp` console script) serves it on `0.0.0.0:$PORT` (default 8050).
+- `app.py` — `create_app()` loads the data, builds the layout (a function: rebuilt on each page load, from the data loaded then) and registers the callbacks; `main()` (the `bkwebapp` console script) serves it on `0.0.0.0:$PORT` (default 8050) and starts the data watcher.
+- `data_source.py` — the loaded data (`Snapshot`: the managers and their caches) and its reload when the pipeline writes a new build (see "New data" below).
 - `app_initialisation.py` — reads `config.ini` (at `config/config.ini`, under `BK_DATA_ROOT` when it's set), loads `data_manager.csv`, `data_market.csv` and `data_market_asset_map.csv` from `DATA_PATH` and builds the `DataManager`, `MarketManager`, `TransformationManager` and `FigureManager`.
-- `callbacks.py` — Dash callbacks that update each tab when the year/category selection changes.
+- `callbacks.py` — Dash callbacks that update each tab when the year/category selection changes, and the data-status line.
 - `tabs.py` — layout of the content of each tab.
-- `layouts/` — title, control panel and tab container layout.
+- `layouts/` — title, data-status line, control panel and tab container layout.
 - `defaults.py` — display settings: year range, income types, default category, which salary class to use.
 - `salary_settings.py` — reads the salary settings (which payroll labels belong to which employer) from the `[Salary]` section of `config.ini`; they are personal, so they are never in the code.
 - `config.ini` — the `bkanalysis` configuration (account formats, mappings, market sources) and the dashboard's `[Salary]` section: the data root's, mounted at runtime, never in the image.
@@ -64,6 +65,24 @@ bkwebapp                            # PORT=8051 bkwebapp to use another port
 
 Then open http://localhost:8050.
 
+### New data
+
+The dashboard picks up each new build of the pipeline without a restart. Every `DATA_CHECK_SECONDS` (default 60; `0`
+turns it off) a background thread compares the modification times of `status.json` and the data files with those it
+loaded, one `stat` per file. When the pipeline has finished a build (`status.json` written last, no data file newer
+than it), the new files are loaded to the side, checked not to have changed while loading, and then replace the
+current data in one step; a load that fails keeps the current data (logged) until the files change again. Without
+`status.json` (a manual copy, an older pipeline, a build that stopped before the end) the files are loaded once they
+have been unchanged for 10 minutes, marked *unconfirmed*. The contract with the pipeline: `bkfeed/DESIGN.md`, "For a
+reader".
+
+Open pages aren't redrawn under the user: their next selection already uses the new data. Under the title, a line
+shows the last transaction date, the prices' last date and when the build ran (in the server's time zone, `TZ`); it
+flags unconfirmed data and prices the last build couldn't update, and, when newer data was loaded since the page
+was, offers to reload the page (checked every 2 minutes).
+
+A reload costs a few seconds of CPU and, briefly, the memory of two copies of the data.
+
 ## Running with Docker
 
 The image `deadentropy/account_reporting_ui` is built from the repo root with `Dockerfile.webapp` (see `BUILD_HELP`). It holds code only: mount the config and the data, read-only.
@@ -74,13 +93,14 @@ docker run -p 127.0.0.1:8050:8050 --read-only --tmpfs /tmp \
   -v /path/to/root/config:/finance/config:ro -v /path/to/root/output:/finance/output:ro account_reporting_ui
 ```
 
-`BK_DATA_ROOT=/finance` and `DATA_PATH=/finance/output` are the image's defaults. The dashboard has no
+`BK_DATA_ROOT=/finance` and `DATA_PATH=/finance/output` are the image's defaults. Set `TZ` (e.g.
+`-e TZ=America/New_York`) for the build time to show in local time. The dashboard has no
 authentication: publish the port on loopback as above, or behind an authenticating reverse proxy, never on all
 interfaces.
 
 ## Tests
 
-In `tests/webapp/` (see `TESTING.md`): `test_app_smoke.py` builds the app over synthetic data and runs every callback; `test_callbacks.py` covers the date and category helpers. `test_core.py` and `test_salary.py` are marked `integration`: they read the real data and are skipped without it (CI):
+In `tests/webapp/` (see `TESTING.md`): `test_app_smoke.py` builds the app over synthetic data and runs every callback; `test_callbacks.py` covers the date and category helpers; `test_data_source.py` the reload of new data and the data-status line. `test_core.py` and `test_salary.py` are marked `integration`: they read the real data and are skipped without it (CI):
 
 ```bash
 BK_DATA_ROOT=/path/to/root DATA_PATH=/path/to/root/output pytest tests/webapp
@@ -101,3 +121,5 @@ BK_DATA_ROOT=/path/to/root DATA_PATH=/path/to/root/output pytest tests/webapp
   exclude = []
   ```
 - `USE_DARK_MODE=1` switches to the dark theme.
+- `DATA_CHECK_SECONDS` (default 60, `0`: never): how often to check for a new build (see "New data").
+- `config.ini` is read once, at startup: a change to it (e.g. `[Salary]`) needs a restart.

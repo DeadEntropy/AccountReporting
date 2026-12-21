@@ -2,7 +2,8 @@
 #
 # Code only. Config and data are mounted at runtime, read-only, like the pipeline image (Dockerfile):
 #   BK_DATA_ROOT=/finance   config.ini is read from /finance/config/config.ini
-#   DATA_PATH               data_manager.csv + data_market.csv (the pipeline's output folder)
+#   DATA_PATH               data_manager.csv + data_market.csv + status.json (the pipeline's output folder), checked
+#                           every DATA_CHECK_SECONDS (60) for a new build, reloaded without a restart
 #
 # Build from the repo root (Dockerfile.webapp.dockerignore applies): see BUILD_HELP.
 FROM python:3.11-slim

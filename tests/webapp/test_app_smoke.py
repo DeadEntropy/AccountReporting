@@ -96,8 +96,9 @@ def test_layout_has_every_callback_input(dashboard):
             if child is not None and hasattr(child, "to_plotly_json"):
                 collect(child)
 
-    collect(app.layout)
-    assert {"year-dropdown", "capital-gain-checkbox", "category-dropdown", "tab1", "tab2", "tab3", "tab4"} <= layout_ids
+    collect(app.layout())  # a function: built on each page load, from the current data
+    assert {"year-dropdown", "capital-gain-checkbox", "category-dropdown", "tab1", "tab2", "tab3", "tab4",
+            "data-version", "data-check", "data-status"} <= layout_ids
 
 
 @pytest.mark.parametrize("year", [YEAR - 1, YEAR])
@@ -146,3 +147,10 @@ def test_tab_2_renders_without_a_category(dashboard, monkeypatch):
     total_spend, category_spend, *_ = _tab_2_arguments(dashboard, monkeypatch, YEAR, None)
     assert total_spend < 0
     assert category_spend == 0.0
+
+
+def test_data_status_line_renders(dashboard):
+    _, callbacks = dashboard
+    line = callbacks["update_data_status"](None, 1)
+    assert "Transactions to" in str(line) and "New data" not in str(line)
+    assert "New data has been loaded" in str(callbacks["update_data_status"](3, 0))  # a page from older data
