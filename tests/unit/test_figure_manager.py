@@ -92,7 +92,8 @@ class TestFigureManager:
             ("2023-03-03", 50.0, "Capital Gain", "Dividend", "Income"),
             ("2023-03-04", -400.0, "Food", "Grocery", "Living Costs"),
             ("2023-03-05", -200.0, "House Improvement Costs", "Remodel", "Ex. Income"),
-            ("2023-03-05", 120.0, "House Improvement", "Remodel", "Ex. Income"),
+            ("2023-03-05", 90.0, "House Improvement", "Value", "Ex. Income"),  # another subtype than the payment
+            ("2023-04-02", 30.0, "House Improvement", "Value", "Ex. Income"),  # the rest, in a month without payment
             ("2023-03-06", 70.0, "Exceptional Income", "Other", "Ex. Income"),
         ]
         transactions = pd.DataFrame(rows, columns=["Date", "Quantity", "FullType", "FullSubType", "FullMasterType"])
@@ -102,7 +103,7 @@ class TestFigureManager:
     def test_saving_ratio_counts_the_net_cost_of_house_improvements(self):
         fm = self._house_improvements_manager()
         assert fm.get_saving_ratio(2023) == pytest.approx((1000 - 400 - 80) / 1000)
-        assert fm.get_saving_ratio(2023, 3) == pytest.approx((1000 - 400 - 80) / 1000)
+        assert fm.get_saving_ratio(2023, 3) == pytest.approx((1000 - 400 - 110) / 1000)
         assert fm.get_saving_ratio(2023, include_bonus=True) == pytest.approx((1500 - 400 - 80) / 1500)
 
     def test_income_vs_expenses_matches_the_saving_ratio(self):

@@ -608,14 +608,15 @@ class FigureManager:
 
         # 2) Aggregate incomes & expenses by FullType
         is_house_improvement = df.FullType.isin(self.HOUSE_IMPROVEMENT_TYPES)
-        df.loc[is_house_improvement, "FullType"] = "House Improvements (net)"  # one bar: paid minus added to the house
+        house_label = "House Improvements (net)"  # one bar: paid minus added to the house
+        df.loc[is_house_improvement, ["FullType", "FullSubType"]] = house_label
         salary = df[(df.FullMasterType == "Income") & (df.FullType == "Salary")]
         inc = salary.groupby(["Month", "FullSubType"], observed=True, as_index=False).Quantity.sum()
         exp = (
             df[df.FullMasterType.isin(["Living Costs", "Recreation"]) | is_house_improvement]
             .groupby(["Month", "FullType", "FullSubType"], observed=True, as_index=False)
             .Quantity.sum()
-            .assign(Quantity=lambda d: d.Quantity.abs())
+            .assign(Quantity=lambda d: d.Quantity.abs().where(d.FullType != house_label, -d.Quantity))
         )
 
         inc_rebucket_list = ["Dividend", "Interest Earnings"]
