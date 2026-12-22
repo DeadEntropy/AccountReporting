@@ -21,6 +21,16 @@ def get_color(v, threshold=500):
     return "text-success" if v > threshold else "text-danger" if v < -threshold else "text-warning"
 
 
+def format_rate(rate):
+    """A saving rate in %, "n/a" when it is undefined (no salary in the period)."""
+    return "n/a" if rate != rate else f"{rate:.1f}%"
+
+
+def card_note(text):
+    """The small line under a card's number: what the number includes."""
+    return html.Small(text, className="text-muted")
+
+
 def get_iat_warning(iat_imbalance, threshold=500):
     """Banner shown when intra-account-transfer legs fail to net to zero.
 
@@ -53,17 +63,25 @@ def get_tab_1(
     fig_spend_waterfall,
     fig_wealth,
     iat_imbalance=None,
-    other_income=0.0,
+    other_income=None,
+    period="",
+    saving_rate=float("nan"),
+    saving_rate_with_bonus=float("nan"),
 ):
     """Returns the layout of the first tab.
 
-    other_income sums the FullTypes excluded from both total_spend and the Received Salary card
-    (Capital Earnings, realized Capital Gain, Exceptional Income, Tax — see defaults.INCOME_TYPES)
-    plus salary.outstanding_salary, so that no flow is invisible across the tab's cards: YoY Wealth
-    Change reconciles to Received Salary + Capital Gain (Market) + Total Spending + Other Income,
+    other_income holds, by name, the FullTypes excluded from both total_spend and the Received Salary card
+    (defaults.OTHER_INCOME_TYPES) plus salary.outstanding_salary; the card shows their sum, so that no flow is invisible across the tab's cards: Wealth
+    Change reconciles to Received Salary + Market Gains + Total Spending + Tax refunds & other,
     up to the IAT imbalance."""
     assert df_cash_account_type.columns[0] == ACCOUNT_TYPE, f"Incorrect Columns, expected {ACCOUNT_TYPE} but got {df_cash_account_type.columns[0]}."
     assert len(df_cash_account_type.columns) == 3, f"Incorrect Columns count, expected 3 but got {len(df_cash_account_type.columns)}."
+
+    parts = {} if other_income is None else dict(other_income)
+    other_income = sum(parts.values())
+    other_income_detail = "\n".join(
+        f"{name}: ${value:,.0f}" for name, value in sorted(parts.items(), key=lambda part: -abs(part[1])) if abs(value) >= 1
+    )
 
     first_month = df_cash_account_type.columns[1]
     last_month = df_cash_account_type.columns[2]
@@ -80,11 +98,9 @@ def get_tab_1(
                     # Separator
                     section_separator(),
                     *([iat_warning] if iat_warning is not None else []),
-                    # Main content section — six cards at width=2 each so they all fit on one line
-                    # (2 * 6 = 12 grid columns). The last card sums the FullTypes excluded from
-                    # both Total Spending and Received Salary (Capital Earnings, realized Capital
-                    # Gain, Exceptional Income, Tax — see defaults.INCOME_TYPES) plus the
-                    # Outstanding Salary, so no flow is hidden.
+                    # Main content section — seven cards sharing one line (equal-width columns). The last
+                    # card sums the FullTypes excluded from both Total Spending and Received Salary
+                    # (defaults.OTHER_INCOME_TYPES) plus the Outstanding Salary, so no flow is hidden.
                     dbc.Row(
                         [
                             # Card displaying total value
@@ -97,27 +113,40 @@ def get_tab_1(
                                                 f"${total_value_end:,.0f}",
                                                 className="card-text text-success fw-bold",
                                             ),
+                                            card_note(f"at {last_month}"),
                                         ]
                                     ),
                                     className="mb-3",
                                 ),
-                                width=2,
                             ),
                             # Card displaying Year-on-Year change
                             dbc.Col(
                                 dbc.Card(
                                     dbc.CardBody(
                                         [
-                                            html.H4("YoY Wealth Change", className="card-title"),
+                                            html.H4("Wealth Change", className="card-title"),
                                             html.H2(
                                                 f"${total_value_end - total_value_start:,.0f}",
                                                 className=f"card-text {yoy_wealth_change_color} fw-bold",
                                             ),
+                                            card_note(f"{period}, incl. market gains"),
                                         ]
                                     ),
                                     className="mb-3",
                                 ),
-                                width=2,
+                            ),
+                            # Card displaying the saving rate, with and without the bonus
+                            dbc.Col(
+                                dbc.Card(
+                                    dbc.CardBody(
+                                        [
+                                            html.H4("Saving Rate", className="card-title"),
+                                            html.H2(format_rate(saving_rate), className="card-text fw-bold"),
+                                            card_note(f"{format_rate(saving_rate_with_bonus)} with bonus"),
+                                        ]
+                                    ),
+                                    className="mb-3",
+                                ),
                             ),
                             # Card displaying Salary Perceived during that year value
                             dbc.Col(
@@ -132,27 +161,27 @@ def get_tab_1(
                                                 f"${salary.actual_salary:,.0f}",
                                                 className="card-text text-success fw-bold",
                                             ),
+                                            card_note("incl. bonus and pension"),
                                         ]
                                     ),
                                     className="mb-3",
                                 ),
-                                width=2,
                             ),
                             # Card displaying Capital Gain/Loss during that year value
                             dbc.Col(
                                 dbc.Card(
                                     dbc.CardBody(
                                         [
-                                            html.H4("Capital Gain (Market)", className="card-title"),
+                                            html.H4("Market Gains", className="card-title"),
                                             html.H2(
                                                 f"${capital_gain:,.0f}",
                                                 className=f"card-text {capital_gain_color} fw-bold",
                                             ),
+                                            card_note("price changes only"),
                                         ]
                                     ),
                                     className="mb-3",
                                 ),
-                                width=2,
                             ),
                             # Card displaying Total Spending during that year value
                             dbc.Col(
@@ -164,27 +193,28 @@ def get_tab_1(
                                                 f"${total_spend:,.0f}",
                                                 className="card-text text-danger fw-bold",
                                             ),
+                                            card_note("excl. tax and share purchases"),
                                         ]
                                     ),
                                     className="mb-3",
                                 ),
-                                width=2,
                             ),
                             # Card displaying the Other Income total (see note above)
                             dbc.Col(
                                 dbc.Card(
                                     dbc.CardBody(
                                         [
-                                            html.H4("Other Income", className="card-title"),
+                                            html.H4("Tax refunds & other", className="card-title"),
                                             html.H2(
                                                 f"${other_income:,.0f}",
                                                 className=f"card-text {other_income_color} fw-bold",
+                                                title=other_income_detail,
                                             ),
+                                            card_note("hover for the detail"),
                                         ]
                                     ),
                                     className="mb-3",
                                 ),
-                                width=2,
                             ),
                         ]
                     ),

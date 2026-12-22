@@ -14,5 +14,9 @@ THRESHOLD = 1000
 # Reporting Currency
 REF_CURRENCY = "USD"
 
-# Income Types
-INCOME_TYPES = ['Capital Earnings', 'Capital Gain', 'Salary' ,'Exceptional Income' , 'Tax']
+# Not spending: salary has its own card, the others are summed in the "Tax refunds & other" card. Keep in line with
+# FigureManager.NOT_SPENDING_MASTER_TYPES (these are the types in those master types), so that "Total Spending" is the
+# spending of the saving rate.
+OTHER_INCOME_TYPES = ['Capital Earnings', 'Capital Gain', 'Exceptional Income', 'Tax', 'Cash-Back', 'Equity Purchase',
+                      'Deposit', 'Initial Setup']
+INCOME_TYPES = ['Salary'] + OTHER_INCOME_TYPES

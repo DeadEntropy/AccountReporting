@@ -82,6 +82,33 @@ class TestFigureManager:
 
         assert math.isnan(fm.get_saving_ratio(2023))
 
+    @staticmethod
+    def _saving_rate_manager():
+        rows = [
+            ("2023-03-10", 1000.0, "Salary", "Pay", "Income"),
+            ("2023-03-11", 500.0, "Salary", "UBS Bonus", "Income"),
+            ("2023-03-12", 70.0, "Capital Earnings", "Dividend", "Income"),
+            ("2023-03-13", 90.0, "Tax", "Tax", "Tax"),
+            ("2023-03-14", -400.0, "House", "Works", "Living Costs"),
+            ("2023-03-15", 240.0, "House", "Value", "Living Costs"),  # a credit in another subtype
+            ("2023-09-15", -300.0, "Food", "Grocery", "Living Costs"),
+        ]
+        transactions = pd.DataFrame(rows, columns=["Date", "Quantity", "FullType", "FullSubType", "FullMasterType"])
+        transactions["Date"] = pd.to_datetime(transactions["Date"])
+        return FigureManager(SimpleNamespace(data_manager=SimpleNamespace(transactions=transactions)))
+
+    def test_get_saving_ratio_with_bonus_and_until(self):
+        fm = self._saving_rate_manager()
+        assert math.isclose(fm.get_saving_ratio(2023), 0.54)
+        assert math.isclose(fm.get_saving_ratio(2023, include_bonus=True), 1040 / 1500)
+        assert math.isclose(fm.get_saving_ratio(2023, until=datetime(2023, 6, 30)), 0.84)
+
+    def test_monthly_chart_uses_the_saving_rate_definition(self):
+        """Salary only (no dividends), and a credit lowers the spending (it used to be added to it)."""
+        fig = self._saving_rate_manager().get_income_vs_expenses([datetime(2023, 1, 1), datetime(2023, 12, 31)])
+        totals = {trace.name: sum(trace.y) for trace in fig.data}
+        assert totals == {"Pay": 1000.0, "House": 160.0, "Food": 300.0}
+
 
 class TestGetTopCategories:
     def test_coverage_picks_categories_up_to_the_target(self):
@@ -130,10 +157,20 @@ class TestCapitalGainBreakdown:
     def test_assets_within_the_coverage_are_listed(self):
         """Gains 60 and 40 at 95% coverage: the first asset qualifies. The slice used to stop before it: no rows."""
         df_out, fig = self._figure_manager({"AAA": 60.0, "BBB": 40.0}).get_capital_gain_brkdn(None)
-        assert list(df_out.index) == ["AAA", "Total"]
+        assert list(df_out.index) == ["AAA", "Other assets", "All investments", "Total"]
         assert fig is not None
+
+    def test_the_rows_add_up_to_the_total(self):
+        """The total used to leave out the currencies, and the rows the assets below the coverage."""
+        gains = {"AAA": 60.0, "BBB": 40.0, "GBPUSD=X": -7.0, "USDUSD=X": 0.0}
+        df_out, _ = self._figure_manager(gains).get_capital_gain_brkdn(None)
+        assert list(df_out.index) == ["AAA", "Other assets", "All investments", "Cash, property & loans", "Total"]
+        assert df_out.CapitalGain.Total == 93.0
+        for column in ("StartValue", "CapitalGain"):
+            assert df_out[column].AAA + df_out[column]["Other assets"] == df_out[column]["All investments"]
+            assert df_out[column]["All investments"] + df_out[column]["Cash, property & loans"] == df_out[column].Total
 
     def test_a_single_asset_is_listed(self):
         """One asset is above any coverage target alone: the coverage was empty and index[-1] raised."""
         df_out, _ = self._figure_manager({"AAA": 60.0}).get_capital_gain_brkdn(None)
-        assert list(df_out.index) == ["AAA", "Total"]
+        assert list(df_out.index) == ["AAA", "All investments", "Total"]
