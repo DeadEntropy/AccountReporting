@@ -534,14 +534,38 @@ def get_tab_3(capital_df, capital_fig):
     )
 
 
-def get_tab_4(income_vs_expenses, saving_ratio_annual, saving_ratio_monthly):
-    """Returns the layout of the 'Saving Rate' tab"""
+def get_tab_4(income_vs_expenses, saving_ratio_annual, saving_ratio_monthly, saving_rate_history, compare_years):
+    """Returns the layout of the 'Saving Rate' tab; compare_years: the years the selected one can be compared with"""
 
     return dbc.Row(
         [
             section_separator(),
             dbc.Col(
                 children=[
+                    dbc.Row(
+                        [
+                            dbc.Col(dcc.Graph(id="saving_rate_history_fig", figure=saving_rate_history), width=6),
+                            dbc.Col(
+                                [
+                                    html.Label("Compare with (several years: their average)", htmlFor="saving-rate-compare"),
+                                    dcc.Dropdown(
+                                        id="saving-rate-compare",
+                                        options=[{"label": str(year), "value": year} for year in reversed(compare_years)],
+                                        value=compare_years[-1:],
+                                        multi=True,
+                                    ),
+                                    dcc.Graph(id="saving_rate_change_fig"),
+                                    html.Div(
+                                        "Blue raises the saving rate, orange lowers it. Salary: the effect of earning more or "
+                                        "less with the same spending. The bars add up to the change.",
+                                        style={"fontSize": "0.85em", "color": "#666666"},
+                                    ),
+                                ],
+                                width=6,
+                            ),
+                        ],
+                        className=PANEL_CLASS,
+                    ),
                     dbc.Row(
                         [
                             dbc.Col(dcc.Graph(id="saving_ratio_annual_fig", figure=saving_ratio_annual), width=6),

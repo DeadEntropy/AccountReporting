@@ -568,6 +568,125 @@ class FigureManager:
             return float("nan")
         return (income + expenses) / income
 
+    def get_saving_rate_breakdown(self, years: list, groups: dict):
+        """What makes the saving rate of each year: the salary without bonus (by year) and the spending (group x year),
+        in the reference currency. groups: {name: [FullTypes]}; the other FullTypes go to "Others"."""
+        flows = self.transformation_manager.get_flow_values(pd.Timestamp(min(years), 1, 1), pd.Timestamp(max(years), 12, 31))
+        flows = flows.reset_index()
+        flows["Year"] = flows.Date.dt.year
+        flows["Value"] = flows.Value.astype(float)
+        salary = flows[(flows.FullType == "Salary") & (flows.FullMasterType == "Income") & (flows.FullSubType != "UBS Bonus")]
+        spending = flows[self.is_spending(flows)]
+        group_of = {full_type: group for group, full_types in groups.items() for full_type in full_types}
+        group = spending.FullType.map(group_of).fillna("Others").rename("Group")
+        spending = -spending.groupby([group, "Year"]).Value.sum().unstack(fill_value=0.0)
+        return (
+            salary.groupby("Year").Value.sum().reindex(years, fill_value=0.0),
+            spending.reindex(index=[*groups, "Others"], columns=years, fill_value=0.0),
+        )
+
+    def get_figure_saving_rate_history(self, years: list, groups: dict, labels: dict = None) -> go.Figure:
+        """The saving rate of each year and, below, the share of the salary each group of spending takes: a column
+        adds up to 100% with the rate. labels: how to show a year, e.g. {2026: "2026 to date"}."""
+        salary, spending = self.get_saving_rate_breakdown(years, groups)
+        salary = salary.where(salary > 0)  # no salary: no rate
+        share = spending / salary * 100
+        share = share.loc[share.iloc[:, -1].sort_values(ascending=False).index]
+        rates = 100 - share.sum(skipna=False)
+        with_bonus = [self.get_saving_ratio(year, include_bonus=True) * 100 for year in years]
+        x = [(labels or {}).get(year, str(year)) for year in years]
+
+        fig = make_subplots(
+            rows=2,
+            cols=1,
+            shared_xaxes=True,
+            row_heights=[0.4, 0.6],
+            vertical_spacing=0.09,
+            subplot_titles=("Saving rate, without bonus", "Where the salary went: % of the salary without bonus"),
+        )
+        fig.add_trace(
+            go.Bar(
+                x=x,
+                y=rates,
+                marker_color="#257de0",
+                width=0.55,
+                text=["" if pd.isna(r) else f"<b>{r:.1f}%</b>" for r in rates],
+                textposition="outside",
+                cliponaxis=False,
+                customdata=list(zip(salary, spending.sum(), with_bonus)),
+                hovertemplate="%{x}: %{y:.1f}% (%{customdata[2]:.1f}% with bonus)<br>Salary: $%{customdata[0]:,.0f}"
+                "<br>Spending: $%{customdata[1]:,.0f}<extra></extra>",
+            ),
+            row=1,
+            col=1,
+        )
+        fig.add_trace(
+            go.Heatmap(
+                x=x,
+                y=share.index,
+                z=share,
+                text=(share.round() + 0).map(lambda v: "" if pd.isna(v) else f"{v:.0f}%"),  # + 0: no "-0%"
+                texttemplate="%{text}",
+                customdata=spending.loc[share.index],
+                hovertemplate="%{y}, %{x}: $%{customdata:,.0f}<br>%{z:.1f}% of the salary<extra></extra>",
+                colorscale=[[0, "#f4f8fd"], [1, "#6ea8ea"]],
+                zmin=0,
+                zmax=20,  # beyond it (a renovation), the colour would hide the other differences
+                showscale=False,
+                xgap=2,
+                ygap=2,
+            ),
+            row=2,
+            col=1,
+        )
+        fig.update_yaxes(ticksuffix="%", rangemode="tozero", row=1, col=1)
+        fig.update_yaxes(autorange="reversed", row=2, col=1)
+        fig.update_xaxes(type="category", showticklabels=True)
+        fig.update_layout(height=640, showlegend=False, margin=dict(t=40, b=30, l=10, r=10))
+        return fig
+
+    def get_figure_saving_rate_change(self, year: int, compared_with: list, groups: dict) -> go.Figure:
+        """Why the saving rate of `year` differs from that of the `compared_with` years (their average amounts): the
+        points each group of spending adds or takes, and those due to the salary, the spending being unchanged."""
+        salary, spending = self.get_saving_rate_breakdown(sorted({*compared_with, year}), groups)
+        salary_before, salary_after = salary[compared_with].mean(), salary[year]
+        before, after = spending[compared_with].mean(axis=1), spending[year]
+        if not (salary_before > 0 and salary_after > 0):
+            return go.Figure(layout={"title": "No salary to compare"})
+        points = (before - after) / salary_after * 100
+        points["Salary"] = before.sum() * (1 / salary_before - 1 / salary_after) * 100
+        before["Salary"], after["Salary"] = salary_before, salary_after
+        points = points.sort_values(ascending=False)
+
+        rate_before = (1 - before.drop("Salary").sum() / salary_before) * 100
+        rate_after = (1 - after.drop("Salary").sum() / salary_after) * 100
+        names = ", ".join(str(y) for y in sorted(compared_with))
+        if len(compared_with) > 1:
+            names = f"the average of {names}"
+        fig = go.Figure(
+            go.Bar(
+                x=points,
+                y=points.index,
+                orientation="h",
+                marker_color=["#257de0" if v >= 0 else "#f47230" for v in points],
+                width=0.6,
+                text=[f"{p:+.1f}  (${before[g] / 1000:,.0f}K → ${after[g] / 1000:,.0f}K)" for g, p in points.items()],
+                textposition="outside",
+                cliponaxis=False,
+                hovertemplate="%{y}: %{x:+.1f} points<extra></extra>",
+            )
+        )
+        reach = max(points.abs().max(), 1)
+        fig.update_xaxes(range=[-1.8 * reach, 1.8 * reach], title="points of saving rate")  # room for the labels
+        fig.update_yaxes(autorange="reversed")
+        fig.update_layout(
+            title=f"Why the saving rate went from {rate_before:.1f}% to {rate_after:.1f}% ({rate_after - rate_before:+.1f} points)"
+            f"<br><span style='font-size:0.8em'>{year} compared with {names}</span>",
+            height=460,
+            margin=dict(t=75, b=40, l=10, r=10),
+        )
+        return fig
+
     def get_saving_rate_gauge(self, current_saving_rate: float, previous_saving_rate: float, title: str) -> go.Figure:
         """Generates a gauge figure for the saving rate"""
         fig = go.Figure(

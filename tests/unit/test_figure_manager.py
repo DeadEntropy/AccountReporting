@@ -68,7 +68,7 @@ def _build_figure_manager(config, rows):
     mm = market_manager.MarketManager(ref_currency="USD", config=config)
     mm.asset_map = {"USD": "USD", "GBP": "GBP"}
     mm.prices = pd.DataFrame(
-        [(a, d, p, 0.0) for a, p in (("USD", 1.0), ("GBP", 1.5)) for d in pd.date_range("2023-01-01", "2023-12-31")],
+        [(a, d, p, 0.0) for a, p in (("USD", 1.0), ("GBP", 1.5)) for d in pd.date_range("2022-01-01", "2023-12-31")],
         columns=["AssetMapped", "Date", "AssetPriceInRefCurrency", "AssetPriceChangeInRefCurrency"],
     ).set_index(["AssetMapped", "Date"])
     return FigureManager(transformation_manager.TransformationManager(dm, mm))
@@ -121,6 +121,31 @@ class TestFigureManager:
         fig = self._saving_rate_manager(config).get_income_vs_expenses([datetime(2023, 1, 1), datetime(2023, 12, 31)])
         totals = {trace.name: sum(trace.y) for trace in fig.data}
         assert totals == {"Pay": 1000.0, "House": 160.0, "Food": 300.0}
+
+    def test_the_history_and_the_change_add_up_to_the_saving_rate(self, config):
+        fm = _build_figure_manager(
+            config,
+            [
+                ("2022-03-10", 1000.0, "USD", "Salary", "Pay", "Income"),
+                ("2022-03-11", 500.0, "USD", "Salary", "UBS Bonus", "Income"),
+                ("2022-03-12", -300.0, "USD", "Rent", "Rent", "Living Costs"),
+                ("2023-03-10", 2000.0, "USD", "Salary", "Pay", "Income"),
+                ("2023-03-12", -1000.0, "USD", "Rent", "Rent", "Living Costs"),
+                ("2023-03-13", -200.0, "GBP", "Gifts", "Gifts", "Recreation"),  # at 1.5: -300 USD
+            ],
+        )
+        groups = {"Home": ["Rent"]}
+        rates, shares = fm.get_figure_saving_rate_history([2021, 2022, 2023], groups).data
+        assert math.isnan(rates.y[0])  # no salary
+        assert list(rates.y[1:]) == [70.0, 35.0]
+        assert list(shares.y) == ["Home", "Others"]
+        assert [row[2] for row in shares.z] == [50.0, 15.0]
+
+        change = fm.get_figure_saving_rate_change(2023, [2022], groups)
+        points = dict(zip(change.data[0].y, change.data[0].x))
+        assert points == {"Salary": 15.0, "Others": -15.0, "Home": -35.0}
+        assert math.isclose(sum(points.values()), rates.y[2] - rates.y[1])
+        assert "from 70.0% to 35.0%" in change.layout.title.text
 
     def test_unmapped_rows_count_as_spending_in_the_chart_and_the_rate(self, config):
         fm = _build_figure_manager(

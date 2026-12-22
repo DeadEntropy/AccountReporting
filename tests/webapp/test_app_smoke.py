@@ -113,6 +113,7 @@ def test_every_callback_renders(dashboard, year):
         assert callbacks["update_tab_2"](year, value) is not None
     assert callbacks["update_tab_3"](year) is not None
     assert callbacks["update_tab_4"](year) is not None
+    assert callbacks["update_saving_rate_change"](None, year) is not None
     click = {"row": 0, "column": 0, "column_id": "Asset Code"}
     assert callbacks["update_capital"](click, None, [{"AssetMapped": "VTI"}], year) is not None
     assert callbacks["update_capital"](click, None, [{"AssetMapped": "SOLD SINCE"}], year) is not None  # -> largest

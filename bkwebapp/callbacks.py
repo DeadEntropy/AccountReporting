@@ -303,7 +303,21 @@ def register_callbacks(app, source: DataSource, salary_settings: SalarySettings)
 
         income_vs_expenses = figure_manager.get_income_vs_expenses(flow_range, True, True)
 
-        return tabs.get_tab_4(income_vs_expenses, saving_ratio_annual, saving_ratio_monthly)
+        years = list(range(selected_year - defaults.SAVING_RATE_YEARS + 1, selected_year + 1))
+        history = figure_manager.get_figure_saving_rate_history(years, defaults.SAVING_RATE_GROUPS, {selected_year: period})
+
+        return tabs.get_tab_4(income_vs_expenses, saving_ratio_annual, saving_ratio_monthly, history, years[:-1])
+
+    @app.callback(
+        Output("saving_rate_change_fig", "figure"),
+        [Input("saving-rate-compare", "value"), Input("year-dropdown", "value")],
+    )
+    def update_saving_rate_change(compared_with, selected_year):
+        """Why the selected year's saving rate differs from the years picked in the 'Saving Rate' tab."""
+        compared_with = [year for year in compared_with or [] if year != selected_year] or [selected_year - 1]
+        return source.current.figure_manager.get_figure_saving_rate_change(
+            selected_year, compared_with, defaults.SAVING_RATE_GROUPS
+        )
 
     @app.callback(
         Output("data-status", "children"),
@@ -320,6 +334,7 @@ def register_callbacks(app, source: DataSource, salary_settings: SalarySettings)
         "update_tab_2": update_tab_2,
         "update_tab_3": update_tab_3,
         "update_tab_4": update_tab_4,
+        "update_saving_rate_change": update_saving_rate_change,
         "update_capital": update_capital,
         "update_category_options": update_category_options,
     }
