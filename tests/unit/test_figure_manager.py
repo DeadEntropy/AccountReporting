@@ -130,7 +130,8 @@ class TestFigureManager:
                 ("2022-03-11", 500.0, "USD", "Salary", "UBS Bonus", "Income"),
                 ("2022-03-12", -300.0, "USD", "Rent", "Rent", "Living Costs"),
                 ("2023-03-10", 2000.0, "USD", "Salary", "Pay", "Income"),
-                ("2023-03-12", -1000.0, "USD", "Rent", "Rent", "Living Costs"),
+                ("2023-03-12", -400.0, "USD", "Rent", "Rent", "Living Costs"),
+                ("2023-03-14", -600.0, "USD", "Rent", "Repairs", "Living Costs"),
                 ("2023-03-13", -200.0, "GBP", "Gifts", "Gifts", "Recreation"),  # at 1.5: -300 USD
             ],
         )
@@ -142,9 +143,11 @@ class TestFigureManager:
         assert [row[2] for row in shares.z] == [50.0, 15.0]
 
         change = fm.get_figure_saving_rate_change(2023, [2022], groups)
-        points = dict(zip(change.data[0].y, change.data[0].x))
-        assert points == {"Salary": 15.0, "Others": -15.0, "Home": -35.0}
-        assert math.isclose(sum(points.values()), rates.y[2] - rates.y[1])
+        rows = [(name.replace("<b>", "").replace("</b>", ""), round(x, 6)) for name, x in zip(change.data[0].customdata, change.data[0].x)]
+        # Home is broken down: its details add up to it
+        assert rows == [("Salary", 15.0), ("Others", -15.0), ("Home", -35.0), ("Repairs", -30.0), ("Rent", -5.0)]
+        assert math.isclose(15.0 - 15.0 - 35.0, rates.y[2] - rates.y[1])
+        assert change.data[0].text[-2:] == ("-30.0  ($0 → $0.6K)", "-5.0  ($0.3K → $0.4K)")
         assert "from 70.0% to 35.0%" in change.layout.title.text
 
     def test_unmapped_rows_count_as_spending_in_the_chart_and_the_rate(self, config):
