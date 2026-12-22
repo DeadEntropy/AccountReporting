@@ -1,8 +1,10 @@
 import unittest
-from datetime import datetime
+from datetime import date, datetime
 
-from bkwebapp.callbacks import (clicked_asset, get_flow_range, get_value_dates, previous_month, reconcile_category,
-                                resolve_row_index)
+import pandas as pd
+
+from bkwebapp.callbacks import (clicked_asset, get_flow_range, get_saving_rates, get_value_dates, period_label,
+                                previous_month, reconcile_category, resolve_row_index)
 from bkwebapp import defaults
 from bkwebapp.layouts.control_panel import year_options
 
@@ -73,3 +75,25 @@ class TestDefaults(unittest.TestCase):
         self.assertEqual(year_options(2027)[-1], 2027)
         self.assertEqual(year_options(2027)[0], defaults.FIRST_YEAR)
         self.assertIn(datetime.today().year, year_options(datetime.today().year))
+
+
+class TestPeriod(unittest.TestCase):
+    def test_label(self):
+        self.assertEqual(period_label(2026, date(2026, 12, 18)), "2026 to date")
+        self.assertEqual(period_label(2026, date(2026, 12, 31)), "2026")
+        self.assertEqual(period_label(2025, date(2026, 12, 18)), "2025")
+        self.assertEqual(period_label(2025, None), "2025")
+
+    def test_a_year_in_progress_is_compared_with_the_same_period(self):
+        calls = []
+
+        class Figures:
+            def get_saving_ratio(self, year, include_bonus=False, until=None):
+                calls.append((year, until))
+                return 0.5
+
+        self.assertEqual(get_saving_rates(Figures(), 2024, date(2024, 2, 29)), (50.0, 50.0))
+        self.assertEqual(calls, [(2024, None), (2023, pd.Timestamp(2023, 2, 28))])
+        calls.clear()
+        get_saving_rates(Figures(), 2023, date(2024, 2, 29))
+        self.assertEqual(calls, [(2023, None), (2022, None)])

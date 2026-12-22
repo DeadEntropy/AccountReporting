@@ -176,6 +176,12 @@ class DataManager:
         }
 
     @property
+    def map_type_to_fullmastertype(self):
+        """returns a mapping between Type and FullMasterType"""
+        types = self.transactions[["Type", "FullMasterType"]].drop_duplicates().sort_values("Type").set_index("Type")
+        return {**types.FullMasterType.fillna(" "), **{" ": " "}}
+
+    @property
     def map_subtype(self):
         """returns a mapping between SubType and FullSubType"""
         return {

@@ -22,11 +22,19 @@ class FigureManager:
 
     # label for the mark-to-market capital gain bar; must not collide with the "Capital Gain"
     # FullType used for realised capital transactions
-    MARKET_CAPITAL_GAIN_LABEL = "Capital Gain (Market)"
+    MARKET_CAPITAL_GAIN_LABEL = "Market Gains"
+
+    # everything else is spending, in every figure (see is_spending)
+    NOT_SPENDING_MASTER_TYPES = ["Income", "Intra-Account Transfers", "Ex. Income", "Tax"]
 
     def __init__(self, transformation_manager: TransformationManager):
         self.transformation_manager = transformation_manager
         self._iat_types = IatIdentification.iat_types + ["C", "S"]
+
+    @staticmethod
+    def is_spending(flows: pd.DataFrame) -> pd.Series:
+        """Which rows of get_flow_values are spending, by the mapping files (unmapped rows are)."""
+        return ~flows.FullMasterType.isin(FigureManager.NOT_SPENDING_MASTER_TYPES)
 
     def __prepare_timeseries_label(self, labels, max_labels: int = 20, max_char: int = 20):
         """prepares the label for the hover"""
@@ -136,15 +144,15 @@ class FigureManager:
         account: str = None,
         include_iat=False,
         how="out",
-        exclude_types: list = None,
+        spending_only: bool = False,
     ) -> go.Figure:
         """plots a sunburst of the account transactions
 
-        exclude_types lists the FullTypes to leave out entirely (typically the income types); without it
+        spending_only keeps the spending rows only (see is_spending); without it
         an income category whose net is negative would be rendered as if it were spending.
 
         The headline total is the *net* of every remaining category, so it reconciles with a
-        total-spend figure computed as `flows[~flows.FullType.isin(exclude_types)].Value.sum()`.
+        total-spend figure computed as `flows[is_spending(flows)].Value.sum()`.
         The wedges themselves can only show the categories that net negative (i.e. positive once
         flipped), because a sunburst cannot render a negative slice; categories that net positive
         (refunds, cash-back) are therefore excluded from the geometry but still counted in the title.
@@ -152,8 +160,8 @@ class FigureManager:
         df_expenses = self.transformation_manager.get_flow_values(
             date_range[0], date_range[1], account, how=how, include_iat=include_iat
         ).reset_index(drop=True)
-        if exclude_types is not None:
-            df_expenses = df_expenses[~df_expenses["FullType"].isin(exclude_types)]
+        if spending_only:
+            df_expenses = df_expenses[self.is_spending(df_expenses)]
         df_expenses["Value"] = (-1) * df_expenses["Value"].astype(float)
 
         path = ["FullType", "FullSubType", "MemoMapped"]
@@ -391,6 +399,9 @@ class FigureManager:
             )["CapitalGain"].sum()
 
         categorised_flows = categorised_flows.sort_values(ascending=False)
+        # not "savings": this sums every flow (tax, dividends, one-offs), the saving rate only salary and spending
+        total_label = "Wealth change" if include_capital_gain else "Wealth change excl. market"
+
         # The "total" measure below is drawn by Plotly as the running sum of the preceding
         # "relative" bars, regardless of the y value supplied for it; that supplied value still
         # drives the hover text, so it must be the (positive) total, not its negation.
@@ -404,9 +415,9 @@ class FigureManager:
                 name="20",
                 orientation="v",
                 measure=["relative" for b in categorised_flows] + ["total"],
-                x=list(categorised_flows.index) + ["savings"],
+                x=list(categorised_flows.index) + [total_label],
                 textposition="outside",
-                text=list(categorised_flows.index) + ["Savings"],
+                text=list(categorised_flows.index) + [total_label],
                 y=list(categorised_flows.values) + [categorised_flows.values.sum()],
                 connector={"line": {"color": "rgb(63, 63, 63)"}},
                 customdata=incremental_values,
@@ -456,8 +467,9 @@ class FigureManager:
         return fig
 
     def get_capital_gain_brkdn(self, date_range, target_coverage: float = 0.95, asset_to_plot: str = None):
-        """Get a Breakdown of the Capital Gain: the table (the assets within target_coverage, then the total) and the
-        plot of `asset_to_plot` (an AssetMapped; default, or not an asset of the range: the largest one)."""
+        """Get a Breakdown of the Capital Gain: the table (the assets within target_coverage, the other assets, the
+        investments' subtotal, the cash, property & loans, then the total) and the plot of `asset_to_plot` (an
+        AssetMapped; default, or not an asset of the range: the largest one)."""
         df = self.transformation_manager.get_values_by_asset(date_range)
         df_capital_gain = df.groupby("AssetMapped").agg(
             {"CapitalGain": "sum", "AssetPriceInRefCurrency": ["first", "last"], "Value": "first"}
@@ -489,17 +501,19 @@ class FigureManager:
         # alone is above target_coverage (e.g. a single asset), show it
         rows_shown = cum_coverage.index[-1] + 1 if len(cum_coverage) > 0 else 1
         df_out = df_cap_excl_ccy.iloc[:rows_shown].set_index("AssetMapped")[["StartValue", "CapitalGain", "Return"]]
-        df_total = pd.DataFrame(
-            columns=["AssetMapped", "StartValue", "CapitalGain", "Return"],
-            data=[
-                [
-                    "Total",
-                    df_cap_excl_ccy.StartValue.sum(),
-                    df_cap_excl_ccy.CapitalGain.sum(),
-                    df_cap_excl_ccy.CapitalGain.sum() / df_cap_excl_ccy.StartValue.sum(),
-                ]
-            ],
-        ).set_index("AssetMapped")
+        # the assets not listed as one row, then the investments' subtotal, and everything held in a currency (cash, but
+        # also property and loans), so that the table adds up to the total wealth's capital gain
+        others = df_cap_excl_ccy.iloc[rows_shown:]
+        currencies = df_capital_gain[[is_ccy(idx) for idx in df_capital_gain.index]]
+        summary = []
+        if len(others) > 0:
+            summary.append(["Other assets", others.StartValue.sum(), others.CapitalGain.sum()])
+        summary.append(["All investments", df_cap_excl_ccy.StartValue.sum(), df_cap_excl_ccy.CapitalGain.sum()])
+        if len(currencies) > 0:
+            summary.append(["Cash, property & loans", currencies[("Value", "first")].sum(), currencies[("CapitalGain", "sum")].sum()])
+        summary.append(["Total", df_capital_gain[("Value", "first")].sum(), df_capital_gain[("CapitalGain", "sum")].sum()])
+        df_total = pd.DataFrame(columns=["AssetMapped", "StartValue", "CapitalGain"], data=summary).set_index("AssetMapped")
+        df_total["Return"] = df_total["CapitalGain"] / df_total["StartValue"].where(df_total["StartValue"] != 0)
 
         if len(df_out.index) == 0:
             return df_total, None
@@ -529,25 +543,26 @@ class FigureManager:
             steps.append({"range": [i, i + 1], "color": color})
         return steps
 
-    def get_saving_ratio(self, year=None, month=None, include_capital=False, include_bonus=False):
+    def get_saving_ratio(self, year=None, month=None, include_capital=False, include_bonus=False, until=None):
+        """(salary - spending) / salary for a year or a month, in the reference currency; `until`: only the
+        transactions up to that date."""
         if year is None:
             year = datetime.now().year
-        transactions = self.transformation_manager.data_manager.transactions
-        transactions = transactions[["Date", "Quantity", "FullType", "FullSubType", "FullMasterType"]]
-        transactions = transactions[transactions.Date.dt.year == year]
-        if month is not None:
-            transactions = transactions[transactions.Date.dt.month == month]
-        df_income = transactions[transactions.FullMasterType.isin(["Income"])]
-        transactions = transactions[~transactions.FullMasterType.isin(["Income", "Intra-Account Transfers", "Ex. Income", "Tax"])]
+        start = pd.Timestamp(year, month or 1, 1)
+        end = start + (pd.offsets.YearEnd() if month is None else pd.offsets.MonthEnd())
+        if until is not None:
+            end = min(end, pd.Timestamp(until))
+        flows = self.transformation_manager.get_flow_values(start, end)
+        df_income = flows[flows.FullMasterType.isin(["Income"])]
 
-        expenses = transactions.Quantity.sum()
+        expenses = flows[self.is_spending(flows)].Value.sum()
 
         if not include_capital:
             df_income = df_income[(df_income.FullType == "Salary")]
         if not include_bonus:
             df_income = df_income[(df_income.FullSubType != "UBS Bonus")]
 
-        income = df_income.Quantity.sum()
+        income = df_income.Value.sum()
         if income == 0:
             # no income in the period: the saving ratio is undefined
             return float("nan")
@@ -573,15 +588,15 @@ class FigureManager:
             )
         )
 
-        fig.update_layout(height=400, margin=dict(t=50, b=5, l=0, r=0))
+        fig.update_layout(height=400, margin=dict(t=90, b=5, l=0, r=0))
 
         return fig
 
     def get_income_vs_expenses(self, date_range: list = None, exclude_bonus: bool = True, exclude_iat: bool = True) -> go.Figure:
-        """Generates a bar chart comparing income vs expenses"""
-        transactions = self.transformation_manager.data_manager.transactions
-        transactions = transactions[["Date", "Quantity", "FullType", "FullSubType", "FullMasterType"]]
-        transactions = transactions[(transactions.Date >= date_range[0]) & (transactions.Date <= date_range[1])]
+        """Generates a bar chart comparing salary vs spending, with the definitions of get_saving_ratio"""
+        transactions = self.transformation_manager.get_flow_values(date_range[0], date_range[1], include_iat=not exclude_iat)
+        transactions = transactions.reset_index().rename(columns={"Value": "Quantity"})
+        transactions["Quantity"] = transactions["Quantity"].astype(float)
 
         if exclude_iat:
             transactions = transactions[~transactions.FullMasterType.isin(["Intra-Account Transfers"])]
@@ -598,22 +613,18 @@ class FigureManager:
         pos = {m: i for i, m in enumerate(months)}  # map each month to 0,1,2,…
 
         # 2) Aggregate incomes & expenses by FullType
-        inc = df[df.FullMasterType == "Income"].groupby(["Month", "FullSubType"], observed=True, as_index=False).Quantity.sum()
+        inc = df[df.FullType == "Salary"].groupby(["Month", "FullSubType"], observed=True, as_index=False).Quantity.sum()
         exp = (
-            df[df.FullMasterType.isin(["Living Costs", "Recreation"])]
+            df[self.is_spending(df)]
             .groupby(["Month", "FullType", "FullSubType"], observed=True, as_index=False)
             .Quantity.sum()
-            .assign(Quantity=lambda d: d.Quantity.abs())
+            .assign(Quantity=lambda d: -d.Quantity)  # not abs(): a refund lowers the spending
         )
-
-        inc_rebucket_list = ["Dividend", "Interest Earnings"]
-        inc_rebucket_map = {k: k if k not in inc_rebucket_list else "Others" for k in inc.FullSubType.unique()}
-        inc["FullSubType"] = inc["FullSubType"].replace(inc_rebucket_map)
 
         inc_totals = inc.groupby("FullSubType")["Quantity"].sum().sort_values(ascending=False)
         inc_types = inc_totals.index.tolist()
 
-        exp_rebucket_list = ["ATM", "Gifts", "Work Bill"]
+        exp_rebucket_list = ["ATM", "Gifts", "Work Bill", " "]  # " ": unmapped
         exp_rebucket_map = {k: k if k not in exp_rebucket_list else "Others" for k in exp.FullType.unique()}
         exp["FullType"] = exp["FullType"].replace(exp_rebucket_map)
 
@@ -665,7 +676,7 @@ class FigureManager:
 
         fig.update_layout(
             barmode="stack",
-            title="Monthly Income versus Expenses by Type",
+            title=f"Monthly Salary ({'excl.' if exclude_bonus else 'incl.'} bonus) versus Spending by Type",
             xaxis=dict(tickmode="array", tickvals=list(pos.values()), ticktext=months, title="Month"),
             yaxis=dict(title="Amount"),
             margin=dict(t=50, b=5, l=0, r=0),

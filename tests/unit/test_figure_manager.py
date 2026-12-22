@@ -52,6 +52,28 @@ def _build_figure_manager_without_salary_flows(config):
     return FigureManager(tm)
 
 
+def _build_figure_manager(config, rows):
+    """FigureManager over (Date, Quantity, Asset, FullType, FullSubType, FullMasterType) rows; GBP is worth 1.5 USD."""
+    df = pd.DataFrame(rows, columns=["Date", "Quantity", "Asset", "FullType", "FullSubType", "FullMasterType"])
+    df["Date"] = pd.to_datetime(df["Date"])
+    # one code per category, as in the mapping files; none for the unmapped rows
+    df["Type"] = [f"{t}/{m}" if t else None for t, m in zip(df.FullType, df.FullMasterType)]
+    df["SubType"] = df["FullSubType"]
+    df["MemoMapped"] = "MEMO"
+    df["Account"] = "Account1"
+    df["AccountType"] = "current"
+    dm = data_manager.DataManager(config)
+    dm.transactions = df
+
+    mm = market_manager.MarketManager(ref_currency="USD", config=config)
+    mm.asset_map = {"USD": "USD", "GBP": "GBP"}
+    mm.prices = pd.DataFrame(
+        [(a, d, p, 0.0) for a, p in (("USD", 1.0), ("GBP", 1.5)) for d in pd.date_range("2023-01-01", "2023-12-31")],
+        columns=["AssetMapped", "Date", "AssetPriceInRefCurrency", "AssetPriceChangeInRefCurrency"],
+    ).set_index(["AssetMapped", "Date"])
+    return FigureManager(transformation_manager.TransformationManager(dm, mm))
+
+
 class TestFigureManager:
     """Tests for FigureManager robustness."""
 
@@ -67,20 +89,67 @@ class TestFigureManager:
 
         assert isinstance(fig, go.Figure)
 
-    def test_get_saving_ratio_without_income_returns_nan(self):
+    def test_get_saving_ratio_without_income_returns_nan(self, config):
         """A period with no income must return NaN instead of dividing by zero."""
-        transactions = pd.DataFrame(
-            {
-                "Date": pd.to_datetime(["2023-03-01", "2023-04-01"]),
-                "Quantity": [-100.0, -200.0],
-                "FullType": ["Grocery", "Rent"],
-                "FullSubType": ["Grocery", "Rent"],
-                "FullMasterType": ["Living Costs", "Living Costs"],
-            }
-        )
-        fm = FigureManager(SimpleNamespace(data_manager=SimpleNamespace(transactions=transactions)))
+        rows = [("2023-03-01", -100.0, "USD", "Food", "Grocery", "Living Costs")]
+        assert math.isnan(_build_figure_manager(config, rows).get_saving_ratio(2023))
 
-        assert math.isnan(fm.get_saving_ratio(2023))
+    @staticmethod
+    def _saving_rate_manager(config):
+        return _build_figure_manager(
+            config,
+            [
+                ("2023-03-10", 1000.0, "USD", "Salary", "Pay", "Income"),
+                ("2023-03-11", 500.0, "USD", "Salary", "UBS Bonus", "Income"),
+                ("2023-03-12", 70.0, "USD", "Capital Earnings", "Dividend", "Income"),
+                ("2023-03-13", 90.0, "USD", "Tax", "Tax", "Tax"),
+                ("2023-03-14", -400.0, "USD", "House", "Works", "Living Costs"),
+                ("2023-03-15", 240.0, "USD", "House", "Value", "Living Costs"),  # a credit in another subtype
+                ("2023-09-15", -200.0, "GBP", "Food", "Grocery", "Living Costs"),  # at 1.5: -300 USD
+            ],
+        )
+
+    def test_get_saving_ratio_with_bonus_and_until(self, config):
+        fm = self._saving_rate_manager(config)
+        assert math.isclose(fm.get_saving_ratio(2023), 0.54)
+        assert math.isclose(fm.get_saving_ratio(2023, include_bonus=True), 1040 / 1500)
+        assert math.isclose(fm.get_saving_ratio(2023, until=datetime(2023, 6, 30)), 0.84)
+        assert math.isclose(fm.get_saving_ratio(2023, month=3), 0.84)
+
+    def test_monthly_chart_uses_the_saving_rate_definition(self, config):
+        """Salary only (no dividends), in the reference currency, and a credit lowers the spending."""
+        fig = self._saving_rate_manager(config).get_income_vs_expenses([datetime(2023, 1, 1), datetime(2023, 12, 31)])
+        totals = {trace.name: sum(trace.y) for trace in fig.data}
+        assert totals == {"Pay": 1000.0, "House": 160.0, "Food": 300.0}
+
+    def test_unmapped_rows_count_as_spending_in_the_chart_and_the_rate(self, config):
+        fm = _build_figure_manager(
+            config,
+            [
+                ("2023-03-10", 1000.0, "USD", "Salary", "Pay", "Income"),
+                ("2023-03-11", -100.0, "USD", None, None, None),
+                ("2023-03-12", -50.0, "USD", "Food", None, "Living Costs"),
+            ],
+        )
+        fig = fm.get_income_vs_expenses([datetime(2023, 1, 1), datetime(2023, 12, 31)])
+        assert {trace.name: sum(trace.y) for trace in fig.data} == {"Pay": 1000.0, "Others": 100.0, "Food": 50.0}
+        assert math.isclose(fm.get_saving_ratio(2023), 0.85)
+
+    def test_spending_is_decided_by_row_not_by_full_type(self, config):
+        """Two Types can share a FullType with different MasterTypes: only the spending one counts."""
+        fm = _build_figure_manager(
+            config,
+            [
+                ("2023-03-10", 1000.0, "USD", "Salary", "Pay", "Income"),
+                ("2023-03-11", -100.0, "USD", "Shared", "A", "Tax"),
+                ("2023-03-12", -50.0, "USD", "Shared", "B", "Living Costs"),
+            ],
+        )
+        flows = fm.transformation_manager.get_flow_values()
+        assert flows[FigureManager.is_spending(flows)].Value.sum() == -50.0
+        assert math.isclose(fm.get_saving_ratio(2023), 0.95)
+        fig = fm.get_figure_sunburst([datetime(2023, 1, 1), datetime(2023, 12, 31)], how="both", spending_only=True)
+        assert "Total Spend: 50" in fig.layout.title.text
 
 
 class TestGetTopCategories:
@@ -130,10 +199,20 @@ class TestCapitalGainBreakdown:
     def test_assets_within_the_coverage_are_listed(self):
         """Gains 60 and 40 at 95% coverage: the first asset qualifies. The slice used to stop before it: no rows."""
         df_out, fig = self._figure_manager({"AAA": 60.0, "BBB": 40.0}).get_capital_gain_brkdn(None)
-        assert list(df_out.index) == ["AAA", "Total"]
+        assert list(df_out.index) == ["AAA", "Other assets", "All investments", "Total"]
         assert fig is not None
+
+    def test_the_rows_add_up_to_the_total(self):
+        """The total used to leave out the currencies, and the rows the assets below the coverage."""
+        gains = {"AAA": 60.0, "BBB": 40.0, "GBPUSD=X": -7.0, "USDUSD=X": 0.0}
+        df_out, _ = self._figure_manager(gains).get_capital_gain_brkdn(None)
+        assert list(df_out.index) == ["AAA", "Other assets", "All investments", "Cash, property & loans", "Total"]
+        assert df_out.CapitalGain.Total == 93.0
+        for column in ("StartValue", "CapitalGain"):
+            assert df_out[column].AAA + df_out[column]["Other assets"] == df_out[column]["All investments"]
+            assert df_out[column]["All investments"] + df_out[column]["Cash, property & loans"] == df_out[column].Total
 
     def test_a_single_asset_is_listed(self):
         """One asset is above any coverage target alone: the coverage was empty and index[-1] raised."""
         df_out, _ = self._figure_manager({"AAA": 60.0}).get_capital_gain_brkdn(None)
-        assert list(df_out.index) == ["AAA", "Total"]
+        assert list(df_out.index) == ["AAA", "All investments", "Total"]

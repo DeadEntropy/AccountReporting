@@ -5,7 +5,7 @@ import pandas as pd
 import plotly.graph_objects as go
 from dash import Input, Output, State, exceptions
 
-from bkanalysis.managers import TransformationManager
+from bkanalysis.managers import FigureManager, TransformationManager
 
 from bkwebapp import defaults
 from bkwebapp import tabs
@@ -37,6 +37,24 @@ def get_flow_range(selected_year):
     ends, so reusing the 31-Dec-of-previous-year snapshot date here would count that day's
     transactions and price move in both the opening balance and the current year."""
     return [datetime(selected_year, 1, 1), datetime(selected_year, 12, 31)]
+
+
+def period_label(selected_year, last_date):
+    """The year as shown: "2026 to date" while its data stops before 31-Dec, else "2026"."""
+    in_progress = last_date is not None and last_date.year == selected_year and (last_date.month, last_date.day) != (12, 31)
+    return f"{selected_year} to date" if in_progress else str(selected_year)
+
+
+def get_saving_rates(figure_manager, selected_year, last_date, include_bonus=False):
+    """The saving rate (%) of the year and of the year before, the latter over the same period when the year is in
+    progress: a part-year compared with a full one would miss the bills of the missing months."""
+    until = None
+    if last_date is not None and last_date.year == selected_year:
+        until = pd.Timestamp(last_date) - pd.DateOffset(years=1)
+    return (
+        figure_manager.get_saving_ratio(selected_year, include_bonus=include_bonus) * 100,
+        figure_manager.get_saving_ratio(selected_year - 1, include_bonus=include_bonus, until=until) * 100,
+    )
 
 
 def get_categories_for_year(transformation_manager: TransformationManager, selected_year, threshold=None):
@@ -118,18 +136,17 @@ def register_callbacks(app, source: DataSource, salary_settings: SalarySettings)
         total_value_start = df_cash_account_type[f"{value_dates[0].date():%b-%y}"].sum()
         total_value_end = df_cash_account_type[f"{value_dates[1].date():%b-%y}"].sum()
         df_total_flow = transformation_manager.get_flow_values(flow_range[0], flow_range[1], None, how=HOW, include_iat=False)
-        df_total_spend = df_total_flow[~df_total_flow.FullType.isin(defaults.INCOME_TYPES)]
-        total_spend = df_total_spend.Value.sum()
+        is_spending = FigureManager.is_spending(df_total_flow)
+        total_spend = df_total_flow[is_spending].Value.sum()
 
         salary = prepare_salary(snapshot, salary_settings, flow_range[1].year)
 
         # These FullTypes are excluded from both total_spend and Received Salary above; sum them,
         # along with the Outstanding Salary, into a single card so no flow is invisible to the
-        # reconciliation.
-        other_income = (
-            df_total_flow[df_total_flow.FullType.isin(["Capital Earnings", "Capital Gain", "Exceptional Income", "Tax"])].Value.sum()
-            + salary.outstanding_salary
-        )
+        # reconciliation. The card shows the parts on hover.
+        df_other = df_total_flow[~is_spending & (df_total_flow.FullType != "Salary")]
+        other_income = df_other.groupby("FullType", observed=True).Value.sum()
+        other_income.loc["Outstanding Salary"] = salary.outstanding_salary
 
         capital_pnl = transformation_manager.get_values_by_asset(flow_range, None).CapitalGain.sum()
 
@@ -138,8 +155,15 @@ def register_callbacks(app, source: DataSource, salary_settings: SalarySettings)
         iat_imbalance, _ = transformation_manager.get_iat_imbalance(flow_range[0], flow_range[1])
 
         fig_spend_waterfall = figure_manager.get_figure_waterfall(flow_range, salary_override=salary, include_capital_gain=include_capital_gain)
+        period = period_label(selected_year, snapshot.last_date)
+        fig_spend_waterfall.update_layout(title=f"Income/Spending Summary {period}")
 
-        # the wealth chart is anchored on the opening balance so it lines up with the YoY card
+        # the closing column holds the latest prices while the year is in progress: name it by their date
+        prices_last_date = snapshot.prices_last_date
+        if prices_last_date is not None and prices_last_date < value_dates[1].date():
+            df_cash_account_type.columns = [*df_cash_account_type.columns[:2], f"{prices_last_date:%d-%b-%y}"]
+
+        # the wealth chart is anchored on the opening balance so it lines up with the Wealth Change card
         fig_wealth = figure_manager.get_figure_timeseries(value_dates)
 
         return tabs.get_tab_1(
@@ -153,6 +177,9 @@ def register_callbacks(app, source: DataSource, salary_settings: SalarySettings)
             fig_wealth,
             iat_imbalance,
             other_income,
+            period,
+            get_saving_rates(figure_manager, selected_year, snapshot.last_date)[0],
+            get_saving_rates(figure_manager, selected_year, snapshot.last_date, include_bonus=True)[0],
         )
 
     @app.callback(
@@ -184,12 +211,12 @@ def register_callbacks(app, source: DataSource, salary_settings: SalarySettings)
             None,
             include_iat=False,
             how=HOW,
-            exclude_types=defaults.INCOME_TYPES,
+            spending_only=True,
         )
 
         df_total_flow = transformation_manager.get_flow_values(flow_range[0], flow_range[1], None, how=HOW, include_iat=False)
-        df_total_spend = df_total_flow[~df_total_flow.FullType.isin(defaults.INCOME_TYPES)]
-        total_spend = df_total_spend.Value.sum()
+        is_spending = FigureManager.is_spending(df_total_flow)
+        total_spend = df_total_flow[is_spending].Value.sum()
 
         if not category:
             # No category of the year passes THRESHOLD (reconcile_category gave None): the spending overview still
@@ -252,21 +279,26 @@ def register_callbacks(app, source: DataSource, salary_settings: SalarySettings)
     )
     def update_tab_4(selected_year):
         """Callback to update the 'Saving Rate' tab"""
-        figure_manager = source.current.figure_manager
+        snapshot = source.current
+        figure_manager = snapshot.figure_manager
         flow_range = get_flow_range(selected_year)
 
         last_month_year, last_month = previous_month(selected_year, datetime.today().month)
         prev_month_year, prev_month = previous_month(last_month_year, last_month)
 
+        period = period_label(selected_year, snapshot.last_date)
+        compared_with = f"{selected_year - 1}, same period" if period != str(selected_year) else f"{selected_year - 1}"
+        with_bonus, previous_with_bonus = get_saving_rates(figure_manager, selected_year, snapshot.last_date, include_bonus=True)
         saving_ratio_annual = figure_manager.get_saving_rate_gauge(
-            figure_manager.get_saving_ratio(selected_year) * 100,
-            figure_manager.get_saving_ratio(selected_year - 1) * 100,
-            f"Saving Rate for Year {selected_year} (vs previous year)",
+            *get_saving_rates(figure_manager, selected_year, snapshot.last_date),
+            f"Saving Rate {period}, without bonus (vs {compared_with})"
+            f"<br><span style='font-size:0.8em'>With bonus: {tabs.format_rate(with_bonus)}"
+            f" (vs {tabs.format_rate(previous_with_bonus)})</span>",
         )
         saving_ratio_monthly = figure_manager.get_saving_rate_gauge(
             figure_manager.get_saving_ratio(last_month_year, last_month) * 100,
             figure_manager.get_saving_ratio(prev_month_year, prev_month) * 100,
-            f"Saving Rate for Month {last_month_year}-{last_month:02d} (vs previous month)",
+            f"Saving Rate {last_month_year}-{last_month:02d}, without bonus (vs previous month)",
         )
 
         income_vs_expenses = figure_manager.get_income_vs_expenses(flow_range, True, True)

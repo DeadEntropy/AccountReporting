@@ -276,6 +276,7 @@ class TransformationManager:
         if include_full_types:
             df_flow_values["FullType"] = df_flow_values.Type.map(self.data_manager.map_type)
             df_flow_values["FullSubType"] = df_flow_values.SubType.map(self.data_manager.map_subtype)
+            df_flow_values["FullMasterType"] = df_flow_values.Type.map(self.data_manager.map_type_to_fullmastertype)
 
         if how.lower() == "both":
             return df_flow_values

@@ -10,10 +10,10 @@ The app is designed to run as a Docker container on a home server and to read **
 
 The dashboard is organised in four tabs, driven by a year selector, a category selector and a "Capital Gain" toggle:
 
-1. **Wealth Breakdown** — total wealth, year-on-year change, received/outstanding salary, capital gain and total spending cards; a wealth time series with notable-transaction annotations; a breakdown by account type; and an income/spending waterfall.
+1. **Wealth Breakdown** — cards for total wealth and its change, the saving rate with and without bonus, received salary, capital gain, total spending, and tax refunds & other; a wealth time series with notable-transaction annotations; a breakdown by account type; and an income/spending waterfall.
 2. **Spending Details** — a sunburst of all spending by category, plus a monthly bar chart and a top-items table for the selected category.
 3. **Capital PnL Breakdown** — capital gain per asset with start value and yearly return; clicking a row plots the asset's quantity, price and value evolution.
-4. **Saving Rate** — annual and monthly saving-rate gauges and a monthly income-vs-expenses chart.
+4. **Saving Rate** — annual and monthly saving-rate gauges and a monthly salary-vs-spending chart. Saving rate = (salary - spending) / salary, in the reporting currency; tax, dividends, one-off income and share purchases stay out of it. A year in progress is compared with the same period of the year before.
 
 ## How it works
 
@@ -32,7 +32,7 @@ yahoo finance / files   ──> bkanalysis MarketManager      ──> data_marke
 - `callbacks.py` — Dash callbacks that update each tab when the year/category selection changes, and the data-status line.
 - `tabs.py` — layout of the content of each tab.
 - `layouts/` — title, data-status line, control panel and tab container layout.
-- `defaults.py` — display settings: year range, income types, default category, which salary class to use.
+- `defaults.py` — display settings: year range, default category, which salary class to use.
 - `salary_settings.py` — reads the salary settings (which payroll labels belong to which employer) from the `[Salary]` section of `config.ini`; they are personal, so they are never in the code.
 - `config.ini` — the `bkanalysis` configuration (account formats, mappings, market sources) and the dashboard's `[Salary]` section: the data root's, mounted at runtime, never in the image.
 
