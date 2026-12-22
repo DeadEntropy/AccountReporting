@@ -529,7 +529,13 @@ class FigureManager:
             steps.append({"range": [i, i + 1], "color": color})
         return steps
 
+    # Works on the house: what is paid ("House Improvement Costs", negative) and the part added to the house's value
+    # ("House Improvement", positive). Only their sum is spent; the rest is still owned, as part of the house.
+    HOUSE_IMPROVEMENT_TYPES = ["House Improvement", "House Improvement Costs"]
+
     def get_saving_ratio(self, year=None, month=None, include_capital=False, include_bonus=False):
+        """(income - spending) / income: the salary, without the bonus by default, and everything spent, including
+        the net cost of works on the house (HOUSE_IMPROVEMENT_TYPES)"""
         if year is None:
             year = datetime.now().year
         transactions = self.transformation_manager.data_manager.transactions
@@ -538,7 +544,10 @@ class FigureManager:
         if month is not None:
             transactions = transactions[transactions.Date.dt.month == month]
         df_income = transactions[transactions.FullMasterType.isin(["Income"])]
-        transactions = transactions[~transactions.FullMasterType.isin(["Income", "Intra-Account Transfers", "Ex. Income", "Tax"])]
+        transactions = transactions[
+            ~transactions.FullMasterType.isin(["Income", "Intra-Account Transfers", "Ex. Income", "Tax"])
+            | transactions.FullType.isin(self.HOUSE_IMPROVEMENT_TYPES)
+        ]
 
         expenses = transactions.Quantity.sum()
 
@@ -573,12 +582,12 @@ class FigureManager:
             )
         )
 
-        fig.update_layout(height=400, margin=dict(t=50, b=5, l=0, r=0))
+        fig.update_layout(height=400, margin=dict(t=90, b=5, l=0, r=0))
 
         return fig
 
     def get_income_vs_expenses(self, date_range: list = None, exclude_bonus: bool = True, exclude_iat: bool = True) -> go.Figure:
-        """Generates a bar chart comparing income vs expenses"""
+        """Generates a bar chart comparing income (the salary) vs expenses, with works on the house at their net cost"""
         transactions = self.transformation_manager.data_manager.transactions
         transactions = transactions[["Date", "Quantity", "FullType", "FullSubType", "FullMasterType"]]
         transactions = transactions[(transactions.Date >= date_range[0]) & (transactions.Date <= date_range[1])]
@@ -598,9 +607,12 @@ class FigureManager:
         pos = {m: i for i, m in enumerate(months)}  # map each month to 0,1,2,…
 
         # 2) Aggregate incomes & expenses by FullType
-        inc = df[df.FullMasterType == "Income"].groupby(["Month", "FullSubType"], observed=True, as_index=False).Quantity.sum()
+        is_house_improvement = df.FullType.isin(self.HOUSE_IMPROVEMENT_TYPES)
+        df.loc[is_house_improvement, "FullType"] = "House Improvements (net)"  # one bar: paid minus added to the house
+        salary = df[(df.FullMasterType == "Income") & (df.FullType == "Salary")]
+        inc = salary.groupby(["Month", "FullSubType"], observed=True, as_index=False).Quantity.sum()
         exp = (
-            df[df.FullMasterType.isin(["Living Costs", "Recreation"])]
+            df[df.FullMasterType.isin(["Living Costs", "Recreation"]) | is_house_improvement]
             .groupby(["Month", "FullType", "FullSubType"], observed=True, as_index=False)
             .Quantity.sum()
             .assign(Quantity=lambda d: d.Quantity.abs())

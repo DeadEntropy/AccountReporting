@@ -261,7 +261,8 @@ def register_callbacks(app, source: DataSource, salary_settings: SalarySettings)
         saving_ratio_annual = figure_manager.get_saving_rate_gauge(
             figure_manager.get_saving_ratio(selected_year) * 100,
             figure_manager.get_saving_ratio(selected_year - 1) * 100,
-            f"Saving Rate for Year {selected_year} (vs previous year)",
+            f"Saving Rate for Year {selected_year} (vs previous year)"
+            f"<br><sub>{figure_manager.get_saving_ratio(selected_year, include_bonus=True):.1%} with the bonus</sub>",
         )
         saving_ratio_monthly = figure_manager.get_saving_rate_gauge(
             figure_manager.get_saving_ratio(last_month_year, last_month) * 100,

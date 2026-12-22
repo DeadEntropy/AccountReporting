@@ -4,6 +4,7 @@ from datetime import datetime
 from types import SimpleNamespace
 
 import pandas as pd
+import pytest
 import plotly.graph_objects as go
 
 from bkanalysis.managers import data_manager, market_manager, transformation_manager
@@ -81,6 +82,32 @@ class TestFigureManager:
         fm = FigureManager(SimpleNamespace(data_manager=SimpleNamespace(transactions=transactions)))
 
         assert math.isnan(fm.get_saving_ratio(2023))
+
+    @staticmethod
+    def _house_improvements_manager():
+        """A salary of 1000 and a bonus of 500; 400 of living costs; works of 200, of which 120 added to the house."""
+        rows = [
+            ("2023-03-01", 1000.0, "Salary", "Employer", "Income"),
+            ("2023-03-02", 500.0, "Salary", "UBS Bonus", "Income"),
+            ("2023-03-03", 50.0, "Capital Gain", "Dividend", "Income"),
+            ("2023-03-04", -400.0, "Food", "Grocery", "Living Costs"),
+            ("2023-03-05", -200.0, "House Improvement Costs", "Remodel", "Ex. Income"),
+            ("2023-03-05", 120.0, "House Improvement", "Remodel", "Ex. Income"),
+            ("2023-03-06", 70.0, "Exceptional Income", "Other", "Ex. Income"),
+        ]
+        transactions = pd.DataFrame(rows, columns=["Date", "Quantity", "FullType", "FullSubType", "FullMasterType"])
+        transactions["Date"] = pd.to_datetime(transactions["Date"])
+        return FigureManager(SimpleNamespace(data_manager=SimpleNamespace(transactions=transactions)))
+
+    def test_saving_ratio_counts_the_net_cost_of_house_improvements(self):
+        fm = self._house_improvements_manager()
+        assert fm.get_saving_ratio(2023) == pytest.approx((1000 - 400 - 80) / 1000)
+        assert fm.get_saving_ratio(2023, 3) == pytest.approx((1000 - 400 - 80) / 1000)
+        assert fm.get_saving_ratio(2023, include_bonus=True) == pytest.approx((1500 - 400 - 80) / 1500)
+
+    def test_income_vs_expenses_matches_the_saving_ratio(self):
+        fig = self._house_improvements_manager().get_income_vs_expenses([pd.Timestamp("2023-01-01"), pd.Timestamp("2023-12-31")])
+        assert {bar.name: sum(bar.y) for bar in fig.data} == {"Employer": 1000, "Food": 400, "House Improvements (net)": 80}
 
 
 class TestGetTopCategories:
