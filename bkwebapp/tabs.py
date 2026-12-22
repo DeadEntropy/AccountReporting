@@ -1,3 +1,5 @@
+import math
+
 from dash import dcc, html, dash_table
 from dash.dash_table.Format import Format, Scheme
 import dash_bootstrap_components as dbc
@@ -23,7 +25,7 @@ def get_color(v, threshold=500):
 
 def format_rate(rate):
     """A saving rate in %, "n/a" when it is undefined (no salary in the period)."""
-    return "n/a" if rate != rate else f"{rate:.1f}%"
+    return "n/a" if math.isnan(rate) else f"{rate:.1f}%"
 
 
 def card_note(text):
