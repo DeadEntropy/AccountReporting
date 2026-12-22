@@ -1,4 +1,5 @@
 import configparser
+import logging
 
 import pandas as pd
 
@@ -6,9 +7,12 @@ from bkanalysis.config import config_helper
 from bkanalysis.file_io import write_csv_atomic
 from bkanalysis.process import process
 from bkanalysis.transforms import master_transform
+from bkanalysis.transforms.account_transforms import mortgage_script_transform, script_transform
 from bkanalysis.transforms.plaid import merge_plaid
 
 from .manager_helper import normalize_date_column
+
+log = logging.getLogger(__name__)
 
 
 class DataManager:
@@ -94,6 +98,18 @@ class DataManager:
         )
         self.transactions["Date"] = normalize_date_column(self.transactions["Date"])
         self.transactions = DataManager._sorted(self.transactions, DataManager.SORT_KEYS)
+        self._check_amortized_payments()
+
+    def _check_amortized_payments(self) -> None:
+        """logs a warning for each "Amortized" script entry whose real payment isn't cancelled by it"""
+        if not self.include_json or "IO" not in self.config:
+            return
+        folder = config_helper.get_path(self.config["IO"], "folder_lake")
+        for path in master_transform.Loader.find_files(folder, "json"):
+            if mortgage_script_transform.can_handle(path, None):
+                continue
+            for problem in script_transform.check_payments(path, self.transactions):
+                log.warning("Amortized entry %s", problem)
 
     @staticmethod
     def _sorted(df: pd.DataFrame, sort_keys, descending=()) -> pd.DataFrame:
