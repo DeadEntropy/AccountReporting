@@ -8,7 +8,7 @@ from bkanalysis.config import config_helper
 from bkanalysis.file_io import write_csv_atomic
 from bkanalysis.process import process
 from bkanalysis.transforms import master_transform
-from bkanalysis.transforms.account_transforms import mortgage_script_transform, script_transform
+from bkanalysis.transforms.account_transforms import script_transform
 from bkanalysis.transforms.plaid import merge_plaid
 
 from .manager_helper import normalize_date_column
@@ -108,12 +108,8 @@ class DataManager:
         if not self.include_json or "IO" not in self.config:
             return
         folder = config_helper.get_path(self.config["IO"], "folder_lake")
-        loaded = set(self.transactions["SourceFile"].dropna())
-        paths = [
-            path
-            for path in master_transform.Loader.find_files(folder, "json")
-            if os.path.basename(path) in loaded and not mortgage_script_transform.can_handle(path, None)
-        ]
+        source_files = self.transactions["SourceFile"].dropna().unique()
+        paths = sorted(os.path.join(folder, name) for name in source_files if name.lower().endswith(".json"))
         try:
             problems = script_transform.check_payments(paths, self.transactions)
         except Exception as exc:  # noqa: BLE001 -- e.g. a file replaced since it was loaded

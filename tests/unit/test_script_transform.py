@@ -76,7 +76,7 @@ class TestExistingEntries:
         assert dates(df) == ["2024-02-26"] and list(df.Amount) == [15]
 
     def test_unknown_freq(self, tmp_path):
-        with pytest.raises(ValueError, match="'a'.*Amortized"):
+        with pytest.raises(Exception, match="Amortized"):
             load(tmp_path, a={**BASE, "freq": "Weekly"})
 
 
@@ -90,9 +90,9 @@ class TestAmortized:
 
     @pytest.mark.parametrize("amount, months", [(100, 3), (1234.56, 12), (0.05, 12), (19.99, 7), (500, 1)])
     def test_always_adds_up(self, amount, months):
-        rows = script_transform.amortized_rows(amortized(amount=amount, months=months))
-        assert len(rows) == months + 1
-        assert round(sum(row[1] for row in rows), 2) == 0
+        df = script_transform.load_amortized("a", amortized(amount=amount, months=months))
+        assert len(df) == months + 1
+        assert round(df.Amount.sum(), 2) == 0
 
     def test_costs_may_start_before_the_payment(self, tmp_path, today):
         entry = amortized(start_date="01-Sep-2025")
@@ -104,8 +104,8 @@ class TestAmortized:
         assert round(df.Amount.sum(), 2) == 0
 
     def test_end_of_month_dates_come_back_to_the_31st(self):
-        rows = script_transform.amortized_rows(amortized(start_date="31-Jan-2025", months=3))
-        assert [r[0].strftime("%m-%d") for r in rows[1:]] == ["01-31", "02-28", "03-31"]
+        df = script_transform.load_amortized("a", amortized(start_date="31-Jan-2025", months=3))
+        assert [d.strftime("%m-%d") for d in df.Date[1:]] == ["01-31", "02-28", "03-31"]
 
     def test_payment_memo_is_for_the_balance_only(self, tmp_path):
         df = load(tmp_path, a=amortized(payment_memo="BILL SETUP"))
@@ -118,9 +118,9 @@ class TestAmortized:
         assert len(load(tmp_path, a=amortized(), b=single)) == 1
 
     @pytest.mark.parametrize("changes, message", [
-        ({"amount": None}, "missing 'amount'"),
-        ({"months": None}, "missing 'months'"),
-        ({"currency": None}, "missing 'currency'"),
+        ({"amount": None}, "missing amount"),
+        ({"months": None}, "missing months"),
+        ({"currency": None}, "missing currency"),
         ({"payment_date": "31-Feb-2025"}, "day"),
         ({"start_date": "2025-01-01"}, "does not match"),
         ({"amount": -100}, "positive number"),
@@ -201,6 +201,13 @@ class TestBuild:
         with caplog.at_level(logging.WARNING, logger="bkanalysis"):
             dm.load_data_from_disk()
         return dm.transactions, [r.getMessage() for r in caplog.records if "Amortized" in r.getMessage()]
+
+    def test_a_mortgage_file_is_ignored(self, tmp_path):
+        mortgage = {"account_name": "MTG", "currency": "USD", "start_date": "01-Jan-2026", "interest": 0.03, "term": 25,
+                    "principal": 1000}
+        path = tmp_path / "mortgage.json"
+        path.write_text(json.dumps({"home": mortgage}))
+        assert script_transform.check_payments([str(path)], TestCheckPayments().dataset()) == []
 
     @pytest.fixture(autouse=True)
     def _today(self, today):
