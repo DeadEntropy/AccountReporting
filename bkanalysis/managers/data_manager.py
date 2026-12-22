@@ -1,4 +1,6 @@
 import configparser
+import logging
+import os
 
 import pandas as pd
 
@@ -6,9 +8,12 @@ from bkanalysis.config import config_helper
 from bkanalysis.file_io import write_csv_atomic
 from bkanalysis.process import process
 from bkanalysis.transforms import master_transform
+from bkanalysis.transforms.account_transforms import script_transform
 from bkanalysis.transforms.plaid import merge_plaid
 
 from .manager_helper import normalize_date_column
+
+log = logging.getLogger(__name__)
 
 
 class DataManager:
@@ -94,6 +99,24 @@ class DataManager:
         )
         self.transactions["Date"] = normalize_date_column(self.transactions["Date"])
         self.transactions = DataManager._sorted(self.transactions, DataManager.SORT_KEYS)
+        self._check_amortized_payments()
+
+    def _check_amortized_payments(self) -> None:
+        """logs a warning for each "Amortized" script entry whose real payment isn't cancelled by it. Only the files
+        the loader accepted are read (an interactive load skips the ones that fail), and as this is only a check, a
+        failure here is logged instead of losing the data just loaded."""
+        if not self.include_json or "IO" not in self.config:
+            return
+        folder = config_helper.get_path(self.config["IO"], "folder_lake")
+        source_files = self.transactions["SourceFile"].dropna().unique()
+        paths = sorted(os.path.join(folder, name) for name in source_files if name.lower().endswith(".json"))
+        try:
+            problems = script_transform.check_payments(paths, self.transactions)
+        except Exception as exc:  # noqa: BLE001 -- e.g. a file replaced since it was loaded
+            log.warning("Amortized entries not checked: %s", type(exc).__name__)
+            return
+        for problem in problems:
+            log.warning("Amortized entry %s", problem)
 
     @staticmethod
     def _sorted(df: pd.DataFrame, sort_keys, descending=()) -> pd.DataFrame:

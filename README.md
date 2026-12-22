@@ -54,6 +54,34 @@ The copy is only isolated from the source if the cloned `config.ini` uses relati
 3. **Price** — `managers.MarketManager` resolves each asset to a market symbol, loads price histories (Yahoo Finance via `yfinance`, files, or hardcoded values) and converts everything into a reference currency.
 4. **Analyse** — `managers.TransformationManager` and `managers.FigureManager` compute values by asset, flows, category breakdowns, capital gains and saving rates, and build the Plotly figures used by the webapp.
 
+### Scripted transactions (`scripts.json`)
+
+A JSON file in the data lake can add transactions no bank statement has. Each named entry has `account_name`, `account_type`, `subcategory`, `memo`, `currency`, `amount` and a `freq`:
+
+- **`Monthly`** — `amount` on every month from `start_date` up to, not including, `end_date`.
+- **`Single`** — `amount` once, on `start_date`.
+- **`Amortized`** — spreads a bill paid once over several months:
+
+```json
+{
+  "HomeInsurance2025": {
+    "freq": "Amortized",
+    "account_name": "Prepaid - Insurance",
+    "amount": 1200.00,
+    "payment_date": "15-Mar-2025",
+    "months": 12,
+    "memo": "ACME INSURANCE",
+    "subcategory": "Amortization",
+    "account_type": "illiquid",
+    "currency": "USD"
+  }
+}
+```
+
+`amount` is the bill's total, positive. The entry creates `+amount` in the virtual account on `payment_date`, which cancels the real payment (left as it is in the bank statement), then `months` monthly costs that add up exactly to the bill. Optional: `start_date`, the first cost (default `payment_date`; it may be earlier, the virtual account is then negative until the bill is paid), and `payment_memo`, the memo of the `+amount` row when the payment's category isn't the cost's (default `memo`). The payment and the `+amount` row need the same category to cancel out: the build logs a warning, naming the entry, when it finds no payment of that amount within a week of `payment_date`, or finds it in another category (`DataManager` only: the older `ui.load_transactions` doesn't check).
+
+Dates are written `15-Mar-2025`. Monthly rows dated after today are left out until their day comes.
+
 ## High-level use (managers API)
 
 ```python
