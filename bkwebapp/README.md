@@ -32,7 +32,7 @@ yahoo finance / files   ──> bkanalysis MarketManager      ──> data_marke
 - `callbacks.py` — Dash callbacks that update each tab when the year/category selection changes, and the data-status line.
 - `tabs.py` — layout of the content of each tab.
 - `layouts/` — title, data-status line, control panel and tab container layout.
-- `defaults.py` — display settings: year range, income types, default category, which salary class to use.
+- `defaults.py` — display settings: year range, default category, which salary class to use.
 - `salary_settings.py` — reads the salary settings (which payroll labels belong to which employer) from the `[Salary]` section of `config.ini`; they are personal, so they are never in the code.
 - `config.ini` — the `bkanalysis` configuration (account formats, mappings, market sources) and the dashboard's `[Salary]` section: the data root's, mounted at runtime, never in the image.
 

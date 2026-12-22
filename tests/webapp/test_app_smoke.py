@@ -120,6 +120,23 @@ def test_every_callback_renders(dashboard, year):
         callbacks["update_capital"](None, None, None, year)
 
 
+def test_total_spending_is_the_spending_of_the_saving_rate(dashboard, monkeypatch):
+    """Same rule for the cards and the rate: rent, food and entertainment here, not the tax."""
+    _, callbacks = dashboard
+    seen = {}
+    real = tabs.get_tab_1
+
+    def spy(*args):
+        seen["args"] = args
+        return real(*args)
+
+    monkeypatch.setattr(tabs, "get_tab_1", spy)
+    assert callbacks["update_tab_1"](YEAR - 1, []) is not None
+    salary, total_spend, other_income, saving_rate = (seen["args"][i] for i in (3, 4, 9, 11))
+    assert saving_rate == pytest.approx((salary.actual_salary + total_spend) / salary.actual_salary * 100)
+    assert other_income["Tax"] == -300.0 * 12
+
+
 def _tab_2_arguments(dashboard, monkeypatch, year, category):
     """The arguments update_tab_2 passes to tabs.get_tab_2."""
     _, callbacks = dashboard

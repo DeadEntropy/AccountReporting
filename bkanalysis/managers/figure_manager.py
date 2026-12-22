@@ -24,7 +24,7 @@ class FigureManager:
     # FullType used for realised capital transactions
     MARKET_CAPITAL_GAIN_LABEL = "Market Gains"
 
-    # everything else is spending, for the saving rate and the monthly chart
+    # everything else is spending, in every figure (see get_not_spending_types)
     NOT_SPENDING_MASTER_TYPES = ["Income", "Intra-Account Transfers", "Ex. Income", "Tax"]
 
     def __init__(self, transformation_manager: TransformationManager):
@@ -537,6 +537,11 @@ class FigureManager:
             color = f"rgb({r},{g},{b})"
             steps.append({"range": [i, i + 1], "color": color})
         return steps
+
+    def get_not_spending_types(self) -> list:
+        """The FullTypes that aren't spending, by the mapping files: for the figures that only know the FullType."""
+        types = self.transformation_manager.data_manager.transactions[["FullType", "FullMasterType"]].drop_duplicates()
+        return types.FullType[types.FullMasterType.isin(FigureManager.NOT_SPENDING_MASTER_TYPES)].unique().tolist()
 
     def get_saving_ratio(self, year=None, month=None, include_capital=False, include_bonus=False, until=None):
         """(salary - spending) / salary for a year or a month; `until`: only the transactions up to that date."""

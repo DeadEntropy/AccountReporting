@@ -136,7 +136,8 @@ def register_callbacks(app, source: DataSource, salary_settings: SalarySettings)
         total_value_start = df_cash_account_type[f"{value_dates[0].date():%b-%y}"].sum()
         total_value_end = df_cash_account_type[f"{value_dates[1].date():%b-%y}"].sum()
         df_total_flow = transformation_manager.get_flow_values(flow_range[0], flow_range[1], None, how=HOW, include_iat=False)
-        df_total_spend = df_total_flow[~df_total_flow.FullType.isin(defaults.INCOME_TYPES)]
+        not_spending = figure_manager.get_not_spending_types()
+        df_total_spend = df_total_flow[~df_total_flow.FullType.isin(not_spending)]
         total_spend = df_total_spend.Value.sum()
 
         salary = prepare_salary(snapshot, salary_settings, flow_range[1].year)
@@ -144,7 +145,7 @@ def register_callbacks(app, source: DataSource, salary_settings: SalarySettings)
         # These FullTypes are excluded from both total_spend and Received Salary above; sum them,
         # along with the Outstanding Salary, into a single card so no flow is invisible to the
         # reconciliation. The card shows the parts on hover.
-        df_other = df_total_flow[df_total_flow.FullType.isin(defaults.OTHER_INCOME_TYPES)]
+        df_other = df_total_flow[df_total_flow.FullType.isin(not_spending) & (df_total_flow.FullType != "Salary")]
         other_income = df_other.groupby("FullType", observed=True).Value.sum()
         other_income.loc["Outstanding Salary"] = salary.outstanding_salary
 
@@ -211,11 +212,12 @@ def register_callbacks(app, source: DataSource, salary_settings: SalarySettings)
             None,
             include_iat=False,
             how=HOW,
-            exclude_types=defaults.INCOME_TYPES,
+            exclude_types=figure_manager.get_not_spending_types(),
         )
 
         df_total_flow = transformation_manager.get_flow_values(flow_range[0], flow_range[1], None, how=HOW, include_iat=False)
-        df_total_spend = df_total_flow[~df_total_flow.FullType.isin(defaults.INCOME_TYPES)]
+        not_spending = figure_manager.get_not_spending_types()
+        df_total_spend = df_total_flow[~df_total_flow.FullType.isin(not_spending)]
         total_spend = df_total_spend.Value.sum()
 
         if not category:
