@@ -144,6 +144,29 @@ class TestFigureManager:
         assert change.data[0].text[-2:] == ("-30.0  ($0 → $0.6K)", "-5.0  ($0.3K → $0.4K)")
         assert "from 70.0% to 35.0%" in change.layout.title.text
 
+    def test_no_salary_is_no_rate_even_without_any_spending(self, config):
+        fm = _build_figure_manager(config, [("2023-03-10", 1000.0, "USD", "Salary", "Pay", "Income")])
+        rates = fm.get_figure_saving_rate_history([2022, 2023], {"Food": ["Food"]}).data[0].y
+        assert math.isnan(rates[0]) and rates[1] == 100.0
+
+    def test_the_change_stops_every_year_at_the_same_date(self, config):
+        rows = [(f"{y}-{d}", v, "USD", *t) for y in (2022, 2023) for d, v, t in (
+            ("03-10", 1000.0, ("Salary", "Pay", "Income")),
+            ("06-30", -100.0, ("Rent", "Rent", "Living Costs")),
+        )]
+        rows += [("2022-07-01", -500.0, "USD", "Rent", "Rent", "Living Costs")]
+        fm = _build_figure_manager(config, rows)
+        title = fm.get_figure_saving_rate_change(2023, [2022], {}, datetime(2023, 6, 30)).layout.title.text
+        assert "from 90.0% to 90.0%" in title and "each up to 30-Jun" in title
+        assert "from 40.0% to 90.0%" in fm.get_figure_saving_rate_change(2023, [2022], {}).layout.title.text
+
+    def test_details_too_small_to_show_are_kept_in_other(self, config):
+        rows = [(f"{y}-03-10", 1000.0, "USD", "Salary", "Pay", "Income") for y in (2022, 2023)]
+        rows += [("2023-03-11", -2.0, "USD", "Food", f"Shop {i}", "Living Costs") for i in range(6)]
+        bars = _build_figure_manager(config, rows).get_figure_saving_rate_change(2023, [2022], {"Food": ["Food"]}).data[0]
+        points = dict(zip(bars.customdata, bars.x))
+        assert math.isclose(points["<b>Food</b>"], -1.2) and math.isclose(points["Other"], -1.2)
+
     def test_unmapped_rows_count_as_spending_in_the_history_and_the_rate(self, config):
         fm = _build_figure_manager(
             config,

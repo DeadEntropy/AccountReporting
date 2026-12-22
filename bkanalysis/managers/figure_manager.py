@@ -545,12 +545,14 @@ class FigureManager:
             return float("nan")
         return (income + expenses) / income
 
-    def get_saving_rate_breakdown(self, years: list, groups: dict):
+    def get_saving_rate_breakdown(self, years: list, groups: dict, until: pd.Timestamp = None):
         """What makes the saving rate of each year, in the reference currency, by (group, detail) and year: the salary
         without bonus, and the spending. groups: {name: [FullTypes]}; the other FullTypes go to "Others". The detail is
-        the FullSubType, or the FullType in a group of several FullTypes."""
+        the FullSubType, or the FullType in a group of several FullTypes. until: stop every year at that day and month."""
         flows = self.transformation_manager.get_flow_values(pd.Timestamp(min(years), 1, 1), pd.Timestamp(max(years), 12, 31))
         flows = flows.reset_index()
+        if until is not None:
+            flows = flows[flows.Date.dt.month * 100 + flows.Date.dt.day <= until.month * 100 + until.day]
         flows["Year"] = flows.Date.dt.year
         flows["Value"] = flows.Value.astype(float)
         group_of = {full_type: group for group, full_types in groups.items() for full_type in full_types}
@@ -574,7 +576,7 @@ class FigureManager:
         salary = salary.where(salary > 0)  # no salary: no rate
         share = spending / salary * 100
         share = share.loc[share.iloc[:, -1].sort_values(ascending=False).index]
-        rates = 100 - share.sum(skipna=False)
+        rates = (100 - share.sum(skipna=False)).where(salary.notna())
         with_bonus = [self.get_saving_ratio(year, include_bonus=True) * 100 for year in years]
         x = [(labels or {}).get(year, str(year)) for year in years]
 
@@ -627,12 +629,15 @@ class FigureManager:
         fig.update_layout(height=640, showlegend=False, margin=dict(t=40, b=30, l=10, r=10))
         return fig
 
-    def get_figure_saving_rate_change(self, year: int, compared_with: list, groups: dict) -> go.Figure:
+    def get_figure_saving_rate_change(
+        self, year: int, compared_with: list, groups: dict, until: pd.Timestamp = None
+    ) -> go.Figure:
         """Why the saving rate of `year` differs from that of the `compared_with` years (their average amounts): the
         points each group of spending adds or takes, and those due to the salary, the spending being unchanged.
 
-        The groups of spending that move the rate by a point or more are broken down below their bar."""
-        salary, spending = self.get_saving_rate_breakdown(sorted({*compared_with, year}), groups)
+        The groups of spending that move the rate by a point or more are broken down below their bar.
+        until: the last date of a year in progress, to compare it with the same period of the other years."""
+        salary, spending = self.get_saving_rate_breakdown(sorted({*compared_with, year}), groups, until)
         salary_before, salary_after = salary[compared_with].mean(axis=1).sum(), salary[year].sum()
         if not (salary_before > 0 and salary_after > 0):
             return go.Figure(layout={"title": "No salary to compare"})
@@ -656,7 +661,7 @@ class FigureManager:
             shown = shown.loc[shown.points.abs().nlargest(6).index].sort_values("points", ascending=total.points < 0)
             rows += [(name, *part, True) for name, part in shown.iterrows()]
             rest = parts.drop(shown.index).sum()
-            if len(shown) and abs(rest.points) >= 0.05:
+            if abs(rest.points) >= 0.05:
                 rows.append(("Other", *rest, True))
 
         def amount(value):
@@ -668,6 +673,8 @@ class FigureManager:
         names = ", ".join(str(y) for y in sorted(compared_with))
         if len(compared_with) > 1:
             names = f"the average of {names}"
+        if until is not None:
+            names += f", each up to {until:%d-%b}"
         colors = {(True, False): "#257de0", (False, False): "#f47230", (True, True): "#a8cbf3", (False, True): "#fbc7ac"}
         fig = go.Figure(
             go.Bar(

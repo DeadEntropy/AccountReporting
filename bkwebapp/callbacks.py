@@ -296,9 +296,12 @@ def register_callbacks(app, source: DataSource, salary_settings: SalarySettings)
     )
     def update_saving_rate_change(compared_with, selected_year):
         """Why the selected year's saving rate differs from the years picked in the 'Saving Rate' tab."""
-        compared_with = [year for year in compared_with or [] if year != selected_year] or [selected_year - 1]
-        return source.current.figure_manager.get_figure_saving_rate_change(
-            selected_year, compared_with, defaults.SAVING_RATE_GROUPS
+        snapshot = source.current
+        offered = range(selected_year - defaults.SAVING_RATE_YEARS + 1, selected_year)
+        compared_with = [year for year in offered if year in (compared_with or [])] or [selected_year - 1]
+        in_progress = snapshot.last_date is not None and snapshot.last_date.year == selected_year
+        return snapshot.figure_manager.get_figure_saving_rate_change(
+            selected_year, compared_with, defaults.SAVING_RATE_GROUPS, pd.Timestamp(snapshot.last_date) if in_progress else None
         )
 
     @app.callback(
