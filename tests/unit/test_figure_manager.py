@@ -116,12 +116,6 @@ class TestFigureManager:
         assert math.isclose(fm.get_saving_ratio(2023, until=datetime(2023, 6, 30)), 0.84)
         assert math.isclose(fm.get_saving_ratio(2023, month=3), 0.84)
 
-    def test_monthly_chart_uses_the_saving_rate_definition(self, config):
-        """Salary only (no dividends), in the reference currency, and a credit lowers the spending."""
-        fig = self._saving_rate_manager(config).get_income_vs_expenses([datetime(2023, 1, 1), datetime(2023, 12, 31)])
-        totals = {trace.name: sum(trace.y) for trace in fig.data}
-        assert totals == {"Pay": 1000.0, "House": 160.0, "Food": 300.0}
-
     def test_the_history_and_the_change_add_up_to_the_saving_rate(self, config):
         fm = _build_figure_manager(
             config,
@@ -150,7 +144,7 @@ class TestFigureManager:
         assert change.data[0].text[-2:] == ("-30.0  ($0 → $0.6K)", "-5.0  ($0.3K → $0.4K)")
         assert "from 70.0% to 35.0%" in change.layout.title.text
 
-    def test_unmapped_rows_count_as_spending_in_the_chart_and_the_rate(self, config):
+    def test_unmapped_rows_count_as_spending_in_the_history_and_the_rate(self, config):
         fm = _build_figure_manager(
             config,
             [
@@ -159,8 +153,9 @@ class TestFigureManager:
                 ("2023-03-12", -50.0, "USD", "Food", None, "Living Costs"),
             ],
         )
-        fig = fm.get_income_vs_expenses([datetime(2023, 1, 1), datetime(2023, 12, 31)])
-        assert {trace.name: sum(trace.y) for trace in fig.data} == {"Pay": 1000.0, "Others": 100.0, "Food": 50.0}
+        rates, shares = fm.get_figure_saving_rate_history([2023], {"Food": ["Food"]}).data
+        assert {group: row[0] for group, row in zip(shares.y, shares.z)} == {"Others": 10.0, "Food": 5.0}
+        assert list(rates.y) == [85.0]
         assert math.isclose(fm.get_saving_ratio(2023), 0.85)
 
     def test_spending_is_decided_by_row_not_by_full_type(self, config):
