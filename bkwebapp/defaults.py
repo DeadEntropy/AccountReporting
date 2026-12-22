@@ -24,6 +24,8 @@ SAVING_RATE_GROUPS = {
     "School": ["School"],
     "Food": ["Food"],
     "Shopping": ["Cloth & Decoration"],
-    "Leisure & travel": ["Entertainment", "Travel"],
+    "Entertainment": ["Entertainment"],
+    "Travel": ["Travel"],
     "Car": ["Car"],
+    "Cash withdrawals": ["ATM"],
 }
