@@ -72,8 +72,8 @@ def get_tab_1(
 ):
     """Returns the layout of the first tab.
 
-    other_income holds, by name, the FullTypes excluded from both total_spend and the Received Salary card
-    (FigureManager.get_not_spending_types) plus salary.outstanding_salary; the card shows their sum, so that no flow is invisible across the tab's cards: Wealth
+    other_income holds, by FullType, the flows excluded from both total_spend and the Received Salary card
+    (FigureManager.NOT_SPENDING_MASTER_TYPES) plus salary.outstanding_salary; the card shows their sum, so that no flow is invisible across the tab's cards: Wealth
     Change reconciles to Received Salary + Market Gains + Total Spending + Tax refunds & other,
     up to the IAT imbalance."""
     assert df_cash_account_type.columns[0] == ACCOUNT_TYPE, f"Incorrect Columns, expected {ACCOUNT_TYPE} but got {df_cash_account_type.columns[0]}."
@@ -101,8 +101,8 @@ def get_tab_1(
                     section_separator(),
                     *([iat_warning] if iat_warning is not None else []),
                     # Main content section — seven cards sharing one line (equal-width columns). The last
-                    # card sums the FullTypes excluded from both Total Spending and Received Salary
-                    # (FigureManager.get_not_spending_types) plus the Outstanding Salary, so no flow is hidden.
+                    # card sums the flows excluded from both Total Spending and Received Salary
+                    # (FigureManager.NOT_SPENDING_MASTER_TYPES) plus the Outstanding Salary, so no flow is hidden.
                     dbc.Row(
                         [
                             # Card displaying total value

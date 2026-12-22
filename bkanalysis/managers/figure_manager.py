@@ -24,12 +24,17 @@ class FigureManager:
     # FullType used for realised capital transactions
     MARKET_CAPITAL_GAIN_LABEL = "Market Gains"
 
-    # everything else is spending, in every figure (see get_not_spending_types)
+    # everything else is spending, in every figure (see is_spending)
     NOT_SPENDING_MASTER_TYPES = ["Income", "Intra-Account Transfers", "Ex. Income", "Tax"]
 
     def __init__(self, transformation_manager: TransformationManager):
         self.transformation_manager = transformation_manager
         self._iat_types = IatIdentification.iat_types + ["C", "S"]
+
+    @staticmethod
+    def is_spending(flows: pd.DataFrame) -> pd.Series:
+        """Which rows of get_flow_values are spending, by the mapping files (unmapped rows are)."""
+        return ~flows.FullMasterType.isin(FigureManager.NOT_SPENDING_MASTER_TYPES)
 
     def __prepare_timeseries_label(self, labels, max_labels: int = 20, max_char: int = 20):
         """prepares the label for the hover"""
@@ -139,15 +144,15 @@ class FigureManager:
         account: str = None,
         include_iat=False,
         how="out",
-        exclude_types: list = None,
+        spending_only: bool = False,
     ) -> go.Figure:
         """plots a sunburst of the account transactions
 
-        exclude_types lists the FullTypes to leave out entirely (typically the income types); without it
+        spending_only keeps the spending rows only (see is_spending); without it
         an income category whose net is negative would be rendered as if it were spending.
 
         The headline total is the *net* of every remaining category, so it reconciles with a
-        total-spend figure computed as `flows[~flows.FullType.isin(exclude_types)].Value.sum()`.
+        total-spend figure computed as `flows[is_spending(flows)].Value.sum()`.
         The wedges themselves can only show the categories that net negative (i.e. positive once
         flipped), because a sunburst cannot render a negative slice; categories that net positive
         (refunds, cash-back) are therefore excluded from the geometry but still counted in the title.
@@ -155,8 +160,8 @@ class FigureManager:
         df_expenses = self.transformation_manager.get_flow_values(
             date_range[0], date_range[1], account, how=how, include_iat=include_iat
         ).reset_index(drop=True)
-        if exclude_types is not None:
-            df_expenses = df_expenses[~df_expenses["FullType"].isin(exclude_types)]
+        if spending_only:
+            df_expenses = df_expenses[self.is_spending(df_expenses)]
         df_expenses["Value"] = (-1) * df_expenses["Value"].astype(float)
 
         path = ["FullType", "FullSubType", "MemoMapped"]
@@ -538,33 +543,26 @@ class FigureManager:
             steps.append({"range": [i, i + 1], "color": color})
         return steps
 
-    def get_not_spending_types(self) -> list:
-        """The FullTypes that aren't spending, by the mapping files: for the figures that only know the FullType."""
-        types = self.transformation_manager.data_manager.transactions[["FullType", "FullMasterType"]].drop_duplicates()
-        return types.FullType[types.FullMasterType.isin(FigureManager.NOT_SPENDING_MASTER_TYPES)].unique().tolist()
-
     def get_saving_ratio(self, year=None, month=None, include_capital=False, include_bonus=False, until=None):
-        """(salary - spending) / salary for a year or a month; `until`: only the transactions up to that date."""
+        """(salary - spending) / salary for a year or a month, in the reference currency; `until`: only the
+        transactions up to that date."""
         if year is None:
             year = datetime.now().year
-        transactions = self.transformation_manager.data_manager.transactions
-        transactions = transactions[["Date", "Quantity", "FullType", "FullSubType", "FullMasterType"]]
-        transactions = transactions[transactions.Date.dt.year == year]
-        if month is not None:
-            transactions = transactions[transactions.Date.dt.month == month]
+        start = pd.Timestamp(year, month or 1, 1)
+        end = start + (pd.offsets.YearEnd() if month is None else pd.offsets.MonthEnd())
         if until is not None:
-            transactions = transactions[transactions.Date <= pd.Timestamp(until)]
-        df_income = transactions[transactions.FullMasterType.isin(["Income"])]
-        transactions = transactions[~transactions.FullMasterType.isin(FigureManager.NOT_SPENDING_MASTER_TYPES)]
+            end = min(end, pd.Timestamp(until))
+        flows = self.transformation_manager.get_flow_values(start, end)
+        df_income = flows[flows.FullMasterType.isin(["Income"])]
 
-        expenses = transactions.Quantity.sum()
+        expenses = flows[self.is_spending(flows)].Value.sum()
 
         if not include_capital:
             df_income = df_income[(df_income.FullType == "Salary")]
         if not include_bonus:
             df_income = df_income[(df_income.FullSubType != "UBS Bonus")]
 
-        income = df_income.Quantity.sum()
+        income = df_income.Value.sum()
         if income == 0:
             # no income in the period: the saving ratio is undefined
             return float("nan")
@@ -596,9 +594,9 @@ class FigureManager:
 
     def get_income_vs_expenses(self, date_range: list = None, exclude_bonus: bool = True, exclude_iat: bool = True) -> go.Figure:
         """Generates a bar chart comparing salary vs spending, with the definitions of get_saving_ratio"""
-        transactions = self.transformation_manager.data_manager.transactions
-        transactions = transactions[["Date", "Quantity", "FullType", "FullSubType", "FullMasterType"]]
-        transactions = transactions[(transactions.Date >= date_range[0]) & (transactions.Date <= date_range[1])]
+        transactions = self.transformation_manager.get_flow_values(date_range[0], date_range[1], include_iat=not exclude_iat)
+        transactions = transactions.reset_index().rename(columns={"Value": "Quantity"})
+        transactions["Quantity"] = transactions["Quantity"].astype(float)
 
         if exclude_iat:
             transactions = transactions[~transactions.FullMasterType.isin(["Intra-Account Transfers"])]
@@ -617,7 +615,7 @@ class FigureManager:
         # 2) Aggregate incomes & expenses by FullType
         inc = df[df.FullType == "Salary"].groupby(["Month", "FullSubType"], observed=True, as_index=False).Quantity.sum()
         exp = (
-            df[~df.FullMasterType.isin(FigureManager.NOT_SPENDING_MASTER_TYPES)]
+            df[self.is_spending(df)]
             .groupby(["Month", "FullType", "FullSubType"], observed=True, as_index=False)
             .Quantity.sum()
             .assign(Quantity=lambda d: -d.Quantity)  # not abs(): a refund lowers the spending
@@ -626,7 +624,7 @@ class FigureManager:
         inc_totals = inc.groupby("FullSubType")["Quantity"].sum().sort_values(ascending=False)
         inc_types = inc_totals.index.tolist()
 
-        exp_rebucket_list = ["ATM", "Gifts", "Work Bill"]
+        exp_rebucket_list = ["ATM", "Gifts", "Work Bill", " "]  # " ": unmapped
         exp_rebucket_map = {k: k if k not in exp_rebucket_list else "Others" for k in exp.FullType.unique()}
         exp["FullType"] = exp["FullType"].replace(exp_rebucket_map)
 

@@ -5,7 +5,7 @@ import pandas as pd
 import plotly.graph_objects as go
 from dash import Input, Output, State, exceptions
 
-from bkanalysis.managers import TransformationManager
+from bkanalysis.managers import FigureManager, TransformationManager
 
 from bkwebapp import defaults
 from bkwebapp import tabs
@@ -136,16 +136,15 @@ def register_callbacks(app, source: DataSource, salary_settings: SalarySettings)
         total_value_start = df_cash_account_type[f"{value_dates[0].date():%b-%y}"].sum()
         total_value_end = df_cash_account_type[f"{value_dates[1].date():%b-%y}"].sum()
         df_total_flow = transformation_manager.get_flow_values(flow_range[0], flow_range[1], None, how=HOW, include_iat=False)
-        not_spending = figure_manager.get_not_spending_types()
-        df_total_spend = df_total_flow[~df_total_flow.FullType.isin(not_spending)]
-        total_spend = df_total_spend.Value.sum()
+        is_spending = FigureManager.is_spending(df_total_flow)
+        total_spend = df_total_flow[is_spending].Value.sum()
 
         salary = prepare_salary(snapshot, salary_settings, flow_range[1].year)
 
         # These FullTypes are excluded from both total_spend and Received Salary above; sum them,
         # along with the Outstanding Salary, into a single card so no flow is invisible to the
         # reconciliation. The card shows the parts on hover.
-        df_other = df_total_flow[df_total_flow.FullType.isin(not_spending) & (df_total_flow.FullType != "Salary")]
+        df_other = df_total_flow[~is_spending & (df_total_flow.FullType != "Salary")]
         other_income = df_other.groupby("FullType", observed=True).Value.sum()
         other_income.loc["Outstanding Salary"] = salary.outstanding_salary
 
@@ -212,13 +211,12 @@ def register_callbacks(app, source: DataSource, salary_settings: SalarySettings)
             None,
             include_iat=False,
             how=HOW,
-            exclude_types=figure_manager.get_not_spending_types(),
+            spending_only=True,
         )
 
         df_total_flow = transformation_manager.get_flow_values(flow_range[0], flow_range[1], None, how=HOW, include_iat=False)
-        not_spending = figure_manager.get_not_spending_types()
-        df_total_spend = df_total_flow[~df_total_flow.FullType.isin(not_spending)]
-        total_spend = df_total_spend.Value.sum()
+        is_spending = FigureManager.is_spending(df_total_flow)
+        total_spend = df_total_flow[is_spending].Value.sum()
 
         if not category:
             # No category of the year passes THRESHOLD (reconcile_category gave None): the spending overview still
