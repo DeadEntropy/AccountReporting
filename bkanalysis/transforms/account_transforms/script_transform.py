@@ -3,6 +3,7 @@
 import pandas as pd
 import os
 import json
+from contextlib import contextmanager
 from datetime import datetime
 from dateutil.relativedelta import relativedelta
 
@@ -27,11 +28,22 @@ def _read(path_in: str) -> dict:
         raise ValueError(f"Failed to deserialise JSON file '{path_in}'") from e
 
 
+@contextmanager
+def _entry(name: str):
+    """an error in this entry says which one it is"""
+    try:
+        yield
+    except KeyError as e:
+        raise ValueError(f"Entry '{name}': missing {e}") from e
+    except (ValueError, TypeError, AttributeError) as e:
+        raise ValueError(f"Entry '{name}': {e}") from e
+
+
 def _to_date(value: str) -> datetime:
     return datetime.strptime(value, DATE_FORMAT)
 
 
-def amortized_rows(name: str, data: dict) -> list:
+def amortized_rows(data: dict) -> list:
     """The (date, amount, memo) rows of an "Amortized" entry: a bill paid once, spread over several months.
 
     - on `payment_date`: +amount, the prepaid balance. With the memo of the real payment (`payment_memo`, default
@@ -41,14 +53,11 @@ def amortized_rows(name: str, data: dict) -> list:
 
     `start_date` may be before `payment_date`: the balance is then negative (owed) until the bill is paid.
     Every row is returned, future ones included; `load` leaves those out."""
-    missing = [key for key in ("amount", "months", "payment_date", "memo") if key not in data]
-    if missing:
-        raise ValueError(f"Amortized entry '{name}': missing {', '.join(missing)}")
     amount, months = data["amount"], data["months"]
     if isinstance(amount, bool) or not isinstance(amount, (int, float)) or not 0 < amount < float("inf"):
-        raise ValueError(f"Amortized entry '{name}': amount must be a positive number (the bill's total)")
+        raise ValueError("amount must be a positive number (the bill's total)")
     if isinstance(months, bool) or not isinstance(months, int) or months < 1:
-        raise ValueError(f"Amortized entry '{name}': months must be a whole number, 1 or more")
+        raise ValueError("months must be a whole number, 1 or more")
 
     payment_date = _to_date(data["payment_date"])
     start_date = _to_date(data["start_date"]) if "start_date" in data else payment_date
@@ -62,7 +71,7 @@ def amortized_rows(name: str, data: dict) -> list:
     return rows
 
 
-def _rows(name: str, data: dict) -> list:
+def _rows(data: dict) -> list:
     """the (date, amount, memo) rows of one entry, up to today"""
     freq = data["freq"].upper()
     now = datetime.now()
@@ -76,18 +85,19 @@ def _rows(name: str, data: dict) -> list:
     if freq == "SINGLE":
         return [(_to_date(data["start_date"]), data["amount"], data["memo"])]
     if freq == "AMORTIZED":
-        return [row for row in amortized_rows(name, data) if row[0] < now]
-    raise ValueError(f"Entry '{name}': freq must be Monthly, Single or Amortized")
+        return [row for row in amortized_rows(data) if row[0] < now]
+    raise ValueError("freq must be Monthly, Single or Amortized")
 
 
 def load(path_in: str, config, *args):
     dfs = []
     for name, data in _read(path_in).items():
-        df_temp = pd.DataFrame(_rows(name, data), columns=["Date", "Amount", "Memo"])
-        df_temp["Account"] = data["account_name"]
-        df_temp["Currency"] = data["currency"]
-        df_temp["Subcategory"] = data["subcategory"]
-        df_temp["AccountType"] = data["account_type"]
+        with _entry(name):
+            df_temp = pd.DataFrame(_rows(data), columns=["Date", "Amount", "Memo"])
+            df_temp["Account"] = data["account_name"]
+            df_temp["Currency"] = data["currency"]
+            df_temp["Subcategory"] = data["subcategory"]
+            df_temp["AccountType"] = data["account_type"]
         dfs.append(df_temp[sd.target_columns + ["AccountType"]])
 
     # an entry with no row yet would only blur the column types
@@ -95,30 +105,44 @@ def load(path_in: str, config, *args):
     return pd.concat(dfs).sort_values("Date")
 
 
-def check_payments(path_in: str, transactions: pd.DataFrame) -> list:
-    """What is wrong with the real payments behind the "Amortized" entries of `path_in`: one message per entry whose
-    payment isn't in `transactions` (the processed dataset), or is there under another category. In both cases the
-    bill isn't cancelled by its prepaid balance. Messages name the entry only: no memo or amount.
+def check_payments(paths, transactions: pd.DataFrame) -> list:
+    """What is wrong with the real payments behind the "Amortized" entries of the script files `paths`: one message
+    per entry whose payment isn't in `transactions` (the processed dataset), or is there under another category. In
+    both cases the bill isn't cancelled by its prepaid balance. Messages name the entry only: no memo or amount.
 
-    A payment is a row of the opposite amount in another account, same currency, less than 7 days away (as for
-    transfers). A bill whose payment date is still to come isn't checked."""
-    problems = []
-    for name, data in _read(path_in).items():
-        if data["freq"].upper() != "AMORTIZED":
-            continue
-        date, amount, _ = amortized_rows(name, data)[0]
-        if date >= datetime.now():
-            continue
-        near = transactions[
-            (transactions["Asset"] == data["currency"]) & ((transactions["Date"] - date).abs() < pd.Timedelta(days=7))
-        ]
-        own_account = near["Account"] == data["account_name"]
-        payments = near[~own_account & ((near["Quantity"] + amount).abs() < 0.005)]
-        balance = near[own_account & (near["Date"] == date) & ((near["Quantity"] - amount).abs() < 0.005)]
-        if payments.empty:
-            problems.append(f"'{name}': no payment of that amount around its payment_date")
-        elif not set(_categories(payments)) & set(_categories(balance)):
-            problems.append(f"'{name}': its payment has another category (set payment_memo to the payment's memo)")
+    A payment is a row of the opposite amount, same currency, less than 7 days away (as for transfers), that doesn't
+    come from a JSON file (those rows are generated). It backs one entry only: the closest one of the balance's
+    category is taken, else the closest. A bill whose payment date is still to come isn't checked."""
+    generated = transactions["SourceFile"].fillna("").str.lower().str.endswith(".json")
+    problems, taken = [], set()
+    for path in paths:
+        for name, data in _read(path).items():
+            if data["freq"].upper() != "AMORTIZED":
+                continue
+            with _entry(name):
+                date, amount, _ = amortized_rows(data)[0]
+                if date >= datetime.now():
+                    continue
+                days = (transactions["Date"] - date).abs()
+                near = (transactions["Asset"] == data["currency"]) & (days < pd.Timedelta(days=7))
+                # not looked up at its own date: matching a transfer moves both rows to the later of their dates
+                balance = transactions[
+                    near
+                    & (transactions["SourceFile"] == os.path.basename(path))
+                    & (transactions["Account"] == data["account_name"].strip())
+                    & ((transactions["Quantity"] - amount).abs() < 0.005)
+                ]
+                payments = transactions[near & ~generated & ((transactions["Quantity"] + amount).abs() < 0.005)]
+            payments = payments[~payments.index.isin(taken)]
+            if payments.empty:
+                problems.append(f"'{name}': no payment of that amount around its payment_date")
+                continue
+            expected = set(_categories(balance))
+            same = [category in expected for category in _categories(payments)]
+            candidates = payments[same] if any(same) else payments
+            taken.add(days[candidates.index].idxmin())
+            if not any(same):
+                problems.append(f"'{name}': its payment has another category (set payment_memo to the payment's memo)")
     return problems
 
 

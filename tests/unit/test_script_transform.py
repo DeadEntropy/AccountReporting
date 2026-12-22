@@ -8,6 +8,7 @@ import pandas as pd
 import pytest
 
 from bkanalysis.managers.data_manager import DataManager
+from bkanalysis.process.iat_identification import IatIdentification
 from bkanalysis.transforms.account_transforms import script_transform
 from tests.unit import test_plaid_merge as merge_tests
 
@@ -89,7 +90,7 @@ class TestAmortized:
 
     @pytest.mark.parametrize("amount, months", [(100, 3), (1234.56, 12), (0.05, 12), (19.99, 7), (500, 1)])
     def test_always_adds_up(self, amount, months):
-        rows = script_transform.amortized_rows("a", amortized(amount=amount, months=months))
+        rows = script_transform.amortized_rows(amortized(amount=amount, months=months))
         assert len(rows) == months + 1
         assert round(sum(row[1] for row in rows), 2) == 0
 
@@ -103,7 +104,7 @@ class TestAmortized:
         assert round(df.Amount.sum(), 2) == 0
 
     def test_end_of_month_dates_come_back_to_the_31st(self):
-        rows = script_transform.amortized_rows("a", amortized(start_date="31-Jan-2025", months=3))
+        rows = script_transform.amortized_rows(amortized(start_date="31-Jan-2025", months=3))
         assert [r[0].strftime("%m-%d") for r in rows[1:]] == ["01-31", "02-28", "03-31"]
 
     def test_payment_memo_is_for_the_balance_only(self, tmp_path):
@@ -117,8 +118,11 @@ class TestAmortized:
         assert len(load(tmp_path, a=amortized(), b=single)) == 1
 
     @pytest.mark.parametrize("changes, message", [
-        ({"amount": None}, "missing amount"),
-        ({"months": None, "memo": None}, "missing months, memo"),
+        ({"amount": None}, "missing 'amount'"),
+        ({"months": None}, "missing 'months'"),
+        ({"currency": None}, "missing 'currency'"),
+        ({"payment_date": "31-Feb-2025"}, "day"),
+        ({"start_date": "2025-01-01"}, "does not match"),
         ({"amount": -100}, "positive number"),
         ({"amount": "100"}, "positive number"),
         ({"months": 0}, "whole number"),
@@ -130,22 +134,46 @@ class TestAmortized:
 
 
 class TestCheckPayments:
-    def dataset(self, *payments, balance_type="TAX"):
-        rows = [("2025-11-15", "Prepaid - Bill", "USD", 100.0, balance_type, "P"), *payments]
-        df = pd.DataFrame(rows, columns=["Date", "Account", "Asset", "Quantity", "Type", "SubType"])
+    def dataset(self, *payments, balance=("2025-11-15", "TAX")):
+        rows = [(balance[0], "Prepaid - Bill", "USD", 100.0, balance[1], "P", "scripts.json")]
+        rows += [payment if len(payment) == 7 else (*payment, "bank.csv") for payment in payments]
+        df = pd.DataFrame(rows, columns=["Date", "Account", "Asset", "Quantity", "Type", "SubType", "SourceFile"])
         return df.assign(Date=pd.to_datetime(df.Date))
 
-    def check(self, folder, *payments, **kwargs):
-        return script_transform.check_payments(write(folder, bill=amortized()), self.dataset(*payments, **kwargs))
+    def check(self, folder, *payments, entries=None, **kwargs):
+        path = write(folder, **(entries or {"bill": amortized()}))
+        return script_transform.check_payments([path], self.dataset(*payments, **kwargs))
 
     def test_found_within_a_week(self, tmp_path):
         assert self.check(tmp_path, ("2025-11-18", "Bank", "USD", -100.0, "TAX", "P")) == []
+
+    def test_a_balance_moved_to_the_payment_date_by_transfer_matching(self, tmp_path):
+        payment = ("2025-11-18", "Bank", "USD", -100.0, "TAX", "P")
+        assert self.check(tmp_path, payment, balance=("2025-11-18", "TAX")) == []
+
+    def test_spaces_around_the_account_name(self, tmp_path):
+        entries = {"bill": amortized(account_name="Prepaid - Bill ")}
+        assert self.check(tmp_path, ("2025-11-15", "Bank", "USD", -100.0, "TAX", "P"), entries=entries) == []
+
+    def test_a_generated_cost_is_not_a_payment(self, tmp_path):
+        (problem,) = self.check(tmp_path, ("2025-11-15", "Prepaid - Other", "USD", -100.0, "TAX", "P", "scripts.json"))
+        assert problem.startswith("'bill': no payment")
+
+    def test_a_payment_backs_one_entry_only(self, tmp_path):
+        entries = {"one": amortized(), "two": amortized()}
+        payment = ("2025-11-15", "Bank", "USD", -100.0, "TAX", "P")
+        (problem,) = self.check(tmp_path, payment, entries=entries)
+        assert problem.startswith("'two': no payment")
+        assert self.check(tmp_path, payment, payment, entries=entries) == []
+
+    def test_an_unrelated_payment_of_another_category_is_passed_over(self, tmp_path):
+        assert self.check(tmp_path, ("2025-11-15", "Bank", "USD", -100.0, "FOOD", "X"),
+                          ("2025-11-17", "Bank", "USD", -100.0, "TAX", "P")) == []
 
     @pytest.mark.parametrize("payment", [
         ("2025-11-22", "Bank", "USD", -100.0, "TAX", "P"),  # a week later
         ("2025-11-15", "Bank", "USD", -100.01, "TAX", "P"),
         ("2025-11-15", "Bank", "GBP", -100.0, "TAX", "P"),
-        ("2025-11-15", "Prepaid - Bill", "USD", -100.0, "TAX", "P"),
     ])
     def test_not_found(self, tmp_path, payment):
         (problem,) = self.check(tmp_path, payment)
@@ -156,7 +184,7 @@ class TestCheckPayments:
         assert "another category" in problem
 
     def test_uncategorised_on_both_sides_is_the_same(self, tmp_path):
-        assert self.check(tmp_path, ("2025-11-15", "Bank", "USD", -100.0, None, "P"), balance_type=None) == []
+        assert self.check(tmp_path, ("2025-11-15", "Bank", "USD", -100.0, None, "P"), balance=("2025-11-15", None)) == []
 
     def test_a_payment_still_to_come_is_not_checked(self, tmp_path, today):
         today(2025, 11, 1)
@@ -199,3 +227,28 @@ class TestBuild:
         dm.include_json = False
         dm.load_data_from_disk()
         assert not [r for r in caplog.records if "Amortized" in r.getMessage()]
+
+    def test_a_transfer_paid_days_later_gives_no_warning(self, lake_config, tmp_path, caplog, monkeypatch):
+        """through the real matching, which moves the balance to the payment's date"""
+        monkeypatch.setattr(IatIdentification, "iat_full_types", ["FOOD"])
+        write(tmp_path / "Lake", bill=amortized(amount=7.5, start_date="01-Jan-2025", payment_date="12-Oct-2026", memo="MERCHANT2"))
+        dm = DataManager(lake_config, interactive=False)
+        dm.load_data_from_disk()
+        balance = dm.transactions[(dm.transactions.Account == "Prepaid - Bill") & (dm.transactions.Quantity > 0)]
+        assert list(balance.Date.dt.strftime("%Y-%m-%d")) == ["2026-10-15"]
+        assert not [r for r in caplog.records if "Amortized" in r.getMessage()]
+
+    def test_a_script_the_interactive_load_skipped_does_not_stop_it(self, lake_config, tmp_path, caplog):
+        (tmp_path / "Lake" / "broken.json").write_text("{not json")
+        dm = DataManager(lake_config)
+        dm.load_data_from_disk()
+        assert len(dm.transactions) == 4
+        assert not [r for r in caplog.records if "Amortized" in r.getMessage()]
+
+    def test_a_failed_check_keeps_the_data(self, lake_config, tmp_path, caplog, monkeypatch):
+        def replaced(*_args):
+            raise ValueError("secret detail")
+
+        monkeypatch.setattr(script_transform, "check_payments", replaced)
+        df, warnings = self.build(lake_config, tmp_path, caplog)
+        assert len(df) and warnings == ["Amortized entries not checked: ValueError"]

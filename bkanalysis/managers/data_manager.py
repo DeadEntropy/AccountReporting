@@ -1,5 +1,6 @@
 import configparser
 import logging
+import os
 
 import pandas as pd
 
@@ -101,15 +102,25 @@ class DataManager:
         self._check_amortized_payments()
 
     def _check_amortized_payments(self) -> None:
-        """logs a warning for each "Amortized" script entry whose real payment isn't cancelled by it"""
+        """logs a warning for each "Amortized" script entry whose real payment isn't cancelled by it. Only the files
+        the loader accepted are read (an interactive load skips the ones that fail), and as this is only a check, a
+        failure here is logged instead of losing the data just loaded."""
         if not self.include_json or "IO" not in self.config:
             return
         folder = config_helper.get_path(self.config["IO"], "folder_lake")
-        for path in master_transform.Loader.find_files(folder, "json"):
-            if mortgage_script_transform.can_handle(path, None):
-                continue
-            for problem in script_transform.check_payments(path, self.transactions):
-                log.warning("Amortized entry %s", problem)
+        loaded = set(self.transactions["SourceFile"].dropna())
+        paths = [
+            path
+            for path in master_transform.Loader.find_files(folder, "json")
+            if os.path.basename(path) in loaded and not mortgage_script_transform.can_handle(path, None)
+        ]
+        try:
+            problems = script_transform.check_payments(paths, self.transactions)
+        except Exception as exc:  # noqa: BLE001 -- e.g. a file replaced since it was loaded
+            log.warning("Amortized entries not checked: %s", type(exc).__name__)
+            return
+        for problem in problems:
+            log.warning("Amortized entry %s", problem)
 
     @staticmethod
     def _sorted(df: pd.DataFrame, sort_keys, descending=()) -> pd.DataFrame:

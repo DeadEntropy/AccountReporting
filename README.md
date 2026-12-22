@@ -78,7 +78,7 @@ A JSON file in the data lake can add transactions no bank statement has. Each na
 }
 ```
 
-`amount` is the bill's total, positive. The entry creates `+amount` in the virtual account on `payment_date`, which cancels the real payment (left as it is in the bank statement), then `months` monthly costs that add up exactly to the bill. Optional: `start_date`, the first cost (default `payment_date`; it may be earlier, the virtual account is then negative until the bill is paid), and `payment_memo`, the memo of the `+amount` row when the payment's category isn't the cost's (default `memo`). The payment and the `+amount` row need the same category to cancel out: the build logs a warning, naming the entry, when it finds no payment of that amount within a week of `payment_date`, or finds it in another category.
+`amount` is the bill's total, positive. The entry creates `+amount` in the virtual account on `payment_date`, which cancels the real payment (left as it is in the bank statement), then `months` monthly costs that add up exactly to the bill. Optional: `start_date`, the first cost (default `payment_date`; it may be earlier, the virtual account is then negative until the bill is paid), and `payment_memo`, the memo of the `+amount` row when the payment's category isn't the cost's (default `memo`). The payment and the `+amount` row need the same category to cancel out: the build logs a warning, naming the entry, when it finds no payment of that amount within a week of `payment_date`, or finds it in another category (`DataManager` only: the older `ui.load_transactions` doesn't check).
 
 Dates are written `15-Mar-2025`. Monthly rows dated after today are left out until their day comes.
 
