@@ -17,11 +17,6 @@ from bkwebapp.salary_settings import SalarySettings, build_salary
 HOW = "both"  # default value for how to get the spending data
 
 
-def previous_month(year, month):
-    """Returns the (year, month) pair of the month preceding the given one."""
-    return (year - 1, 12) if month == 1 else (year, month - 1)
-
-
 def get_value_dates(selected_year):
     """Snapshot dates used to measure wealth.
 
@@ -166,6 +161,12 @@ def register_callbacks(app, source: DataSource, salary_settings: SalarySettings)
         # the wealth chart is anchored on the opening balance so it lines up with the Wealth Change card
         fig_wealth = figure_manager.get_figure_timeseries(value_dates)
 
+        saving_rate, previous_rate = get_saving_rates(figure_manager, selected_year, snapshot.last_date)
+        saving_rate_with_bonus, previous_with_bonus = get_saving_rates(
+            figure_manager, selected_year, snapshot.last_date, include_bonus=True
+        )
+        compared_with = f"{selected_year - 1}" + (", same period" if period != str(selected_year) else "")
+
         return tabs.get_tab_1(
             df_cash_account_type,
             total_value_end,
@@ -178,8 +179,9 @@ def register_callbacks(app, source: DataSource, salary_settings: SalarySettings)
             iat_imbalance,
             other_income,
             period,
-            get_saving_rates(figure_manager, selected_year, snapshot.last_date)[0],
-            get_saving_rates(figure_manager, selected_year, snapshot.last_date, include_bonus=True)[0],
+            saving_rate,
+            saving_rate_with_bonus,
+            f"{compared_with}: {tabs.format_rate(previous_rate)}, {tabs.format_rate(previous_with_bonus)} with bonus",
         )
 
     @app.callback(
@@ -281,29 +283,26 @@ def register_callbacks(app, source: DataSource, salary_settings: SalarySettings)
         """Callback to update the 'Saving Rate' tab"""
         snapshot = source.current
         figure_manager = snapshot.figure_manager
-        flow_range = get_flow_range(selected_year)
-
-        last_month_year, last_month = previous_month(selected_year, datetime.today().month)
-        prev_month_year, prev_month = previous_month(last_month_year, last_month)
 
         period = period_label(selected_year, snapshot.last_date)
-        compared_with = f"{selected_year - 1}, same period" if period != str(selected_year) else f"{selected_year - 1}"
-        with_bonus, previous_with_bonus = get_saving_rates(figure_manager, selected_year, snapshot.last_date, include_bonus=True)
-        saving_ratio_annual = figure_manager.get_saving_rate_gauge(
-            *get_saving_rates(figure_manager, selected_year, snapshot.last_date),
-            f"Saving Rate {period}, without bonus (vs {compared_with})"
-            f"<br><span style='font-size:0.8em'>With bonus: {tabs.format_rate(with_bonus)}"
-            f" (vs {tabs.format_rate(previous_with_bonus)})</span>",
-        )
-        saving_ratio_monthly = figure_manager.get_saving_rate_gauge(
-            figure_manager.get_saving_ratio(last_month_year, last_month) * 100,
-            figure_manager.get_saving_ratio(prev_month_year, prev_month) * 100,
-            f"Saving Rate {last_month_year}-{last_month:02d}, without bonus (vs previous month)",
-        )
+        years = list(range(selected_year - defaults.SAVING_RATE_YEARS + 1, selected_year + 1))
+        history = figure_manager.get_figure_saving_rate_history(years, defaults.SAVING_RATE_GROUPS, {selected_year: period})
 
-        income_vs_expenses = figure_manager.get_income_vs_expenses(flow_range, True, True)
+        return tabs.get_tab_4(history, years[:-1])
 
-        return tabs.get_tab_4(income_vs_expenses, saving_ratio_annual, saving_ratio_monthly)
+    @app.callback(
+        Output("saving_rate_change_fig", "figure"),
+        [Input("saving-rate-compare", "value"), Input("year-dropdown", "value")],
+    )
+    def update_saving_rate_change(compared_with, selected_year):
+        """Why the selected year's saving rate differs from the years picked in the 'Saving Rate' tab."""
+        snapshot = source.current
+        offered = range(selected_year - defaults.SAVING_RATE_YEARS + 1, selected_year)
+        compared_with = [year for year in offered if year in (compared_with or [])] or [selected_year - 1]
+        in_progress = snapshot.last_date is not None and snapshot.last_date.year == selected_year
+        return snapshot.figure_manager.get_figure_saving_rate_change(
+            selected_year, compared_with, defaults.SAVING_RATE_GROUPS, pd.Timestamp(snapshot.last_date) if in_progress else None
+        )
 
     @app.callback(
         Output("data-status", "children"),
@@ -320,6 +319,7 @@ def register_callbacks(app, source: DataSource, salary_settings: SalarySettings)
         "update_tab_2": update_tab_2,
         "update_tab_3": update_tab_3,
         "update_tab_4": update_tab_4,
+        "update_saving_rate_change": update_saving_rate_change,
         "update_capital": update_capital,
         "update_category_options": update_category_options,
     }

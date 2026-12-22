@@ -113,11 +113,22 @@ def test_every_callback_renders(dashboard, year):
         assert callbacks["update_tab_2"](year, value) is not None
     assert callbacks["update_tab_3"](year) is not None
     assert callbacks["update_tab_4"](year) is not None
+    assert callbacks["update_saving_rate_change"](None, year) is not None
     click = {"row": 0, "column": 0, "column_id": "Asset Code"}
     assert callbacks["update_capital"](click, None, [{"AssetMapped": "VTI"}], year) is not None
     assert callbacks["update_capital"](click, None, [{"AssetMapped": "SOLD SINCE"}], year) is not None  # -> largest
     with pytest.raises(exceptions.PreventUpdate):
         callbacks["update_capital"](None, None, None, year)
+
+
+def test_the_saving_rate_change_only_reads_the_years_offered(dashboard, monkeypatch):
+    _, callbacks = dashboard
+    seen = []
+    monkeypatch.setattr(FigureManager, "get_figure_saving_rate_change", lambda self, *args: seen.append(args))
+    callbacks["update_saving_rate_change"]([1900, YEAR - 2, YEAR - 1, YEAR + 50], YEAR)
+    callbacks["update_saving_rate_change"]([1900], YEAR - 1)
+    assert [args[1] for args in seen] == [[YEAR - 2, YEAR - 1], [YEAR - 2]]
+    assert seen[0][3].year == YEAR and seen[1][3] is None  # only a year in progress is cut
 
 
 def test_total_spending_is_the_spending_of_the_saving_rate(dashboard, monkeypatch):

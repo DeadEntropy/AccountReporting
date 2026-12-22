@@ -13,3 +13,19 @@ THRESHOLD = 1000
 
 # Reporting Currency
 REF_CURRENCY = "USD"
+
+# Saving Rate tab: how many years to show, and the spending groups that explain the rate ({name: FullTypes};
+# the other FullTypes go to "Others"). "Flat Capital" is the mortgage principal: it offsets the mortgage payments.
+SAVING_RATE_YEARS = 8
+SAVING_RATE_GROUPS = {
+    "Home": ["Rent/Mortgage", "Flat Capital", "Property Tax", "Service Charge", "Flat Living Cost"],
+    "House works": ["House Improvement Costs"],
+    "Bills": ["Bills"],
+    "School": ["School"],
+    "Food": ["Food"],
+    "Shopping": ["Cloth & Decoration"],
+    "Entertainment": ["Entertainment"],
+    "Travel": ["Travel"],
+    "Car": ["Car"],
+    "Cash withdrawals": ["ATM"],
+}

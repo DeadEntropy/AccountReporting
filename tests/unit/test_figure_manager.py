@@ -68,7 +68,7 @@ def _build_figure_manager(config, rows):
     mm = market_manager.MarketManager(ref_currency="USD", config=config)
     mm.asset_map = {"USD": "USD", "GBP": "GBP"}
     mm.prices = pd.DataFrame(
-        [(a, d, p, 0.0) for a, p in (("USD", 1.0), ("GBP", 1.5)) for d in pd.date_range("2023-01-01", "2023-12-31")],
+        [(a, d, p, 0.0) for a, p in (("USD", 1.0), ("GBP", 1.5)) for d in pd.date_range("2022-01-01", "2023-12-31")],
         columns=["AssetMapped", "Date", "AssetPriceInRefCurrency", "AssetPriceChangeInRefCurrency"],
     ).set_index(["AssetMapped", "Date"])
     return FigureManager(transformation_manager.TransformationManager(dm, mm))
@@ -116,13 +116,58 @@ class TestFigureManager:
         assert math.isclose(fm.get_saving_ratio(2023, until=datetime(2023, 6, 30)), 0.84)
         assert math.isclose(fm.get_saving_ratio(2023, month=3), 0.84)
 
-    def test_monthly_chart_uses_the_saving_rate_definition(self, config):
-        """Salary only (no dividends), in the reference currency, and a credit lowers the spending."""
-        fig = self._saving_rate_manager(config).get_income_vs_expenses([datetime(2023, 1, 1), datetime(2023, 12, 31)])
-        totals = {trace.name: sum(trace.y) for trace in fig.data}
-        assert totals == {"Pay": 1000.0, "House": 160.0, "Food": 300.0}
+    def test_the_history_and_the_change_add_up_to_the_saving_rate(self, config):
+        fm = _build_figure_manager(
+            config,
+            [
+                ("2022-03-10", 1000.0, "USD", "Salary", "Pay", "Income"),
+                ("2022-03-11", 500.0, "USD", "Salary", "UBS Bonus", "Income"),
+                ("2022-03-12", -300.0, "USD", "Rent", "Rent", "Living Costs"),
+                ("2023-03-10", 2000.0, "USD", "Salary", "Pay", "Income"),
+                ("2023-03-12", -400.0, "USD", "Rent", "Rent", "Living Costs"),
+                ("2023-03-14", -600.0, "USD", "Rent", "Repairs", "Living Costs"),
+                ("2023-03-13", -200.0, "GBP", "Gifts", "Gifts", "Recreation"),  # at 1.5: -300 USD
+            ],
+        )
+        groups = {"Home": ["Rent"]}
+        rates, shares = fm.get_figure_saving_rate_history([2021, 2022, 2023], groups).data
+        assert math.isnan(rates.y[0])  # no salary
+        assert list(rates.y[1:]) == [70.0, 35.0]
+        assert list(shares.y) == ["Home", "Others"]
+        assert [row[2] for row in shares.z] == [50.0, 15.0]
 
-    def test_unmapped_rows_count_as_spending_in_the_chart_and_the_rate(self, config):
+        change = fm.get_figure_saving_rate_change(2023, [2022], groups)
+        rows = [(name.replace("<b>", "").replace("</b>", ""), round(x, 6)) for name, x in zip(change.data[0].customdata, change.data[0].x)]
+        # Home is broken down: its details add up to it
+        assert rows == [("Salary", 15.0), ("Others", -15.0), ("Home", -35.0), ("Repairs", -30.0), ("Rent", -5.0)]
+        assert math.isclose(15.0 - 15.0 - 35.0, rates.y[2] - rates.y[1])
+        assert change.data[0].text[-2:] == ("-30.0  ($0 → $0.6K)", "-5.0  ($0.3K → $0.4K)")
+        assert "from 70.0% to 35.0%" in change.layout.title.text
+
+    def test_no_salary_is_no_rate_even_without_any_spending(self, config):
+        fm = _build_figure_manager(config, [("2023-03-10", 1000.0, "USD", "Salary", "Pay", "Income")])
+        rates = fm.get_figure_saving_rate_history([2022, 2023], {"Food": ["Food"]}).data[0].y
+        assert math.isnan(rates[0]) and rates[1] == 100.0
+
+    def test_the_change_stops_every_year_at_the_same_date(self, config):
+        rows = [(f"{y}-{d}", v, "USD", *t) for y in (2022, 2023) for d, v, t in (
+            ("03-10", 1000.0, ("Salary", "Pay", "Income")),
+            ("06-30", -100.0, ("Rent", "Rent", "Living Costs")),
+        )]
+        rows += [("2022-07-01", -500.0, "USD", "Rent", "Rent", "Living Costs")]
+        fm = _build_figure_manager(config, rows)
+        title = fm.get_figure_saving_rate_change(2023, [2022], {}, datetime(2023, 6, 30)).layout.title.text
+        assert "from 90.0% to 90.0%" in title and "each up to 30-Jun" in title
+        assert "from 40.0% to 90.0%" in fm.get_figure_saving_rate_change(2023, [2022], {}).layout.title.text
+
+    def test_details_too_small_to_show_are_kept_in_other(self, config):
+        rows = [(f"{y}-03-10", 1000.0, "USD", "Salary", "Pay", "Income") for y in (2022, 2023)]
+        rows += [("2023-03-11", -2.0, "USD", "Food", f"Shop {i}", "Living Costs") for i in range(6)]
+        bars = _build_figure_manager(config, rows).get_figure_saving_rate_change(2023, [2022], {"Food": ["Food"]}).data[0]
+        points = dict(zip(bars.customdata, bars.x))
+        assert math.isclose(points["<b>Food</b>"], -1.2) and math.isclose(points["Other"], -1.2)
+
+    def test_unmapped_rows_count_as_spending_in_the_history_and_the_rate(self, config):
         fm = _build_figure_manager(
             config,
             [
@@ -131,8 +176,9 @@ class TestFigureManager:
                 ("2023-03-12", -50.0, "USD", "Food", None, "Living Costs"),
             ],
         )
-        fig = fm.get_income_vs_expenses([datetime(2023, 1, 1), datetime(2023, 12, 31)])
-        assert {trace.name: sum(trace.y) for trace in fig.data} == {"Pay": 1000.0, "Others": 100.0, "Food": 50.0}
+        rates, shares = fm.get_figure_saving_rate_history([2023], {"Food": ["Food"]}).data
+        assert {group: row[0] for group, row in zip(shares.y, shares.z)} == {"Others": 10.0, "Food": 5.0}
+        assert list(rates.y) == [85.0]
         assert math.isclose(fm.get_saving_ratio(2023), 0.85)
 
     def test_spending_is_decided_by_row_not_by_full_type(self, config):

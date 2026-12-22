@@ -11,8 +11,6 @@ from bkanalysis.salary import Salary
 from bkanalysis.managers.transformation_manager import TransformationManager
 from bkanalysis.managers.manager_helper import is_ccy
 
-from plotly.colors import sample_colorscale
-import numpy as np
 
 
 class FigureManager:
@@ -522,27 +520,6 @@ class FigureManager:
             return pd.concat([df_out, df_total]), self.get_asset_plot(df, asset_to_plot)
         return pd.concat([df_out, df_total]), self.get_asset_plot(df, df_out.index[0])
 
-    @staticmethod
-    def get_gradient_steps():
-        """Generates a gradient color scale from red to amber to green for the gauge"""
-        steps = []
-        for i in range(60):
-            if i <= 20:
-                # Red (255, 0, 0) → Amber (255, 165, 0)
-                t = i / 20
-                r = 255
-                g = int(165 * t)
-                b = 0
-            else:
-                # Amber (255,165,0) → Green (0,128,0)
-                t = (i - 20) / 40
-                r = int(255 * (1 - t))
-                g = int(165 + (128 - 165) * t)
-                b = 0
-            color = f"rgb({r},{g},{b})"
-            steps.append({"range": [i, i + 1], "color": color})
-        return steps
-
     def get_saving_ratio(self, year=None, month=None, include_capital=False, include_bonus=False, until=None):
         """(salary - spending) / salary for a year or a month, in the reference currency; `until`: only the
         transactions up to that date."""
@@ -568,118 +545,164 @@ class FigureManager:
             return float("nan")
         return (income + expenses) / income
 
-    def get_saving_rate_gauge(self, current_saving_rate: float, previous_saving_rate: float, title: str) -> go.Figure:
-        """Generates a gauge figure for the saving rate"""
-        fig = go.Figure(
-            go.Indicator(
-                mode="gauge+number+delta",
-                value=current_saving_rate,
-                delta={
-                    "reference": previous_saving_rate,
-                },
-                number={"suffix": "%"},
-                title={"text": title},
-                gauge={
-                    "axis": {"range": [0, 60]},
-                    "bar": {"color": "black", "thickness": 0.35},
-                    "steps": FigureManager.get_gradient_steps(),
-                    "threshold": {"line": {"color": "red", "width": 6}, "thickness": 0.75, "value": current_saving_rate},
-                },
-            )
+    def get_saving_rate_breakdown(self, years: list, groups: dict, until: pd.Timestamp = None):
+        """What makes the saving rate of each year, in the reference currency, by (group, detail) and year: the salary
+        without bonus, and the spending. groups: {name: [FullTypes]}; the other FullTypes go to "Others". The detail is
+        the FullSubType, or the FullType in a group of several FullTypes. until: stop every year at that day and month."""
+        flows = self.transformation_manager.get_flow_values(pd.Timestamp(min(years), 1, 1), pd.Timestamp(max(years), 12, 31))
+        flows = flows.reset_index()
+        if until is not None:
+            flows = flows[flows.Date.dt.month * 100 + flows.Date.dt.day <= until.month * 100 + until.day]
+        flows["Year"] = flows.Date.dt.year
+        flows["Value"] = flows.Value.astype(float)
+        group_of = {full_type: group for group, full_types in groups.items() for full_type in full_types}
+        flows["Group"] = flows.FullType.map(group_of).fillna("Others")
+        by_subtype = flows.Group.isin([group for group, full_types in groups.items() if len(full_types) == 1])
+        flows["Detail"] = flows.FullSubType.where(by_subtype | (flows.FullType == "Salary"), flows.FullType)
+        flows["Detail"] = flows.Detail.replace(" ", "Unspecified")
+
+        is_salary = (flows.FullType == "Salary") & (flows.FullMasterType == "Income") & (flows.FullSubType != "UBS Bonus")
+        salary, spending = flows[is_salary].assign(Group="Salary"), flows[self.is_spending(flows)]
+        return tuple(
+            (sign * rows.groupby(["Group", "Detail", "Year"]).Value.sum()).unstack(fill_value=0.0).reindex(columns=years, fill_value=0.0)
+            for rows, sign in ((salary, 1), (spending, -1))
         )
 
-        fig.update_layout(height=400, margin=dict(t=90, b=5, l=0, r=0))
+    def get_figure_saving_rate_history(self, years: list, groups: dict, labels: dict = None) -> go.Figure:
+        """The saving rate of each year and, below, the share of the salary each group of spending takes: a column
+        adds up to 100% with the rate. labels: how to show a year, e.g. {2026: "2026 to date"}."""
+        salary, spending = self.get_saving_rate_breakdown(years, groups)
+        salary, spending = salary.sum(), spending.groupby(level="Group").sum()
+        salary = salary.where(salary > 0)  # no salary: no rate
+        share = spending / salary * 100
+        share = share.loc[share.iloc[:, -1].sort_values(ascending=False).index]
+        rates = (100 - share.sum(skipna=False)).where(salary.notna())
+        with_bonus = [self.get_saving_ratio(year, include_bonus=True) * 100 for year in years]
+        x = [(labels or {}).get(year, str(year)) for year in years]
 
+        fig = make_subplots(
+            rows=2,
+            cols=1,
+            shared_xaxes=True,
+            row_heights=[0.4, 0.6],
+            vertical_spacing=0.09,
+            subplot_titles=("Saving rate, without bonus", "Where the salary went: % of the salary without bonus"),
+        )
+        fig.add_trace(
+            go.Bar(
+                x=x,
+                y=rates,
+                marker_color="#257de0",
+                width=0.55,
+                text=["" if pd.isna(r) else f"<b>{r:.1f}%</b>" for r in rates],
+                textposition="outside",
+                cliponaxis=False,
+                customdata=list(zip(salary, spending.sum(), with_bonus)),
+                hovertemplate="%{x}: %{y:.1f}% (%{customdata[2]:.1f}% with bonus)<br>Salary: $%{customdata[0]:,.0f}"
+                "<br>Spending: $%{customdata[1]:,.0f}<extra></extra>",
+            ),
+            row=1,
+            col=1,
+        )
+        fig.add_trace(
+            go.Heatmap(
+                x=x,
+                y=share.index,
+                z=share,
+                text=(share.round() + 0).map(lambda v: "" if pd.isna(v) else f"{v:.0f}%"),  # + 0: no "-0%"
+                texttemplate="%{text}",
+                customdata=spending.loc[share.index],
+                hovertemplate="%{y}, %{x}: $%{customdata:,.0f}<br>%{z:.1f}% of the salary<extra></extra>",
+                colorscale=[[0, "#f4f8fd"], [1, "#6ea8ea"]],
+                zmin=0,
+                zmax=20,  # beyond it (a renovation), the colour would hide the other differences
+                showscale=False,
+                xgap=2,
+                ygap=2,
+            ),
+            row=2,
+            col=1,
+        )
+        fig.update_yaxes(ticksuffix="%", rangemode="tozero", row=1, col=1)
+        fig.update_yaxes(autorange="reversed", row=2, col=1)
+        fig.update_xaxes(type="category", showticklabels=True)
+        fig.update_layout(height=640, showlegend=False, margin=dict(t=40, b=30, l=10, r=10))
         return fig
 
-    def get_income_vs_expenses(self, date_range: list = None, exclude_bonus: bool = True, exclude_iat: bool = True) -> go.Figure:
-        """Generates a bar chart comparing salary vs spending, with the definitions of get_saving_ratio"""
-        transactions = self.transformation_manager.get_flow_values(date_range[0], date_range[1], include_iat=not exclude_iat)
-        transactions = transactions.reset_index().rename(columns={"Value": "Quantity"})
-        transactions["Quantity"] = transactions["Quantity"].astype(float)
+    def get_figure_saving_rate_change(
+        self, year: int, compared_with: list, groups: dict, until: pd.Timestamp = None
+    ) -> go.Figure:
+        """Why the saving rate of `year` differs from that of the `compared_with` years (their average amounts): the
+        points each group of spending adds or takes, and those due to the salary, the spending being unchanged.
 
-        if exclude_iat:
-            transactions = transactions[~transactions.FullMasterType.isin(["Intra-Account Transfers"])]
-        if exclude_bonus:
-            transactions = transactions[~transactions.FullSubType.isin(["UBS Bonus"])]
+        The groups of spending that move the rate by a point or more are broken down below their bar.
+        until: the last date of a year in progress, to compare it with the same period of the other years."""
+        salary, spending = self.get_saving_rate_breakdown(sorted({*compared_with, year}), groups, until)
+        salary_before, salary_after = salary[compared_with].mean(axis=1).sum(), salary[year].sum()
+        if not (salary_before > 0 and salary_after > 0):
+            return go.Figure(layout={"title": "No salary to compare"})
+        spent_before, spent_after = spending[compared_with].mean(axis=1).sum(), spending[year].sum()
 
-        # transactions["Month"] = transactions["Date"].dt.to_period("M")
-        df = transactions.copy()
-        df["Month"] = df["Date"].dt.strftime("%Y-%m")
-        df = df.sort_values("Month")
+        detail = pd.concat([salary, spending])
+        detail = pd.DataFrame({"before": detail[compared_with].mean(axis=1), "after": detail[year]})
+        # points per dollar: they add up to rate_after - rate_before
+        per_dollar = pd.Series(-100 / salary_after, index=detail.index)
+        per_dollar["Salary"] = 100 * spent_before / (salary_before * salary_after)
+        detail["points"] = (detail.after - detail.before) * per_dollar
 
-        # 1) Build a sorted list of your month labels
-        months = sorted(df["Month"].unique())  # e.g. ["2024-01","2024-02",…]
-        pos = {m: i for i, m in enumerate(months)}  # map each month to 0,1,2,…
+        rows = []  # (label, before, after, points, is a detail)
+        for group, total in detail.groupby(level="Group").sum().sort_values("points", ascending=False).iterrows():
+            rows.append((f"<b>{group}</b>", *total, False))
+            parts = detail.loc[group]
+            # not the salary: a change of employer would be two huge opposite bars
+            if group == "Salary" or abs(total.points) < 1 or len(parts) == 1:
+                continue
+            shown = parts[parts.points.abs() >= 0.3]
+            shown = shown.loc[shown.points.abs().nlargest(6).index].sort_values("points", ascending=total.points < 0)
+            rows += [(name, *part, True) for name, part in shown.iterrows()]
+            rest = parts.drop(shown.index).sum()
+            if abs(rest.points) >= 0.05:
+                rows.append(("Other", *rest, True))
 
-        # 2) Aggregate incomes & expenses by FullType
-        inc = df[df.FullType == "Salary"].groupby(["Month", "FullSubType"], observed=True, as_index=False).Quantity.sum()
-        exp = (
-            df[self.is_spending(df)]
-            .groupby(["Month", "FullType", "FullSubType"], observed=True, as_index=False)
-            .Quantity.sum()
-            .assign(Quantity=lambda d: -d.Quantity)  # not abs(): a refund lowers the spending
+        def amount(value):
+            if abs(value) < 50:
+                return "$0"
+            return f"{'-' if value < 0 else ''}${abs(value) / 1000:,.{0 if abs(value) >= 10000 else 1}f}K"
+
+        rate_before, rate_after = (1 - spent_before / salary_before) * 100, (1 - spent_after / salary_after) * 100
+        names = ", ".join(str(y) for y in sorted(compared_with))
+        if len(compared_with) > 1:
+            names = f"the average of {names}"
+        if until is not None:
+            names += f", each up to {until:%d-%b}"
+        colors = {(True, False): "#257de0", (False, False): "#f47230", (True, True): "#a8cbf3", (False, True): "#fbc7ac"}
+        fig = go.Figure(
+            go.Bar(
+                x=[row[3] for row in rows],
+                y=list(range(len(rows))),
+                orientation="h",
+                marker_color=[colors[row[3] >= 0, row[4]] for row in rows],
+                width=[0.5 if row[4] else 0.8 for row in rows],
+                text=[f"{row[3]:+.1f}  ({amount(row[1])} → {amount(row[2])})" for row in rows],
+                textfont_size=[10 if row[4] else 12 for row in rows],
+                textposition="outside",
+                cliponaxis=False,
+                customdata=[row[0] for row in rows],
+                hovertemplate="%{customdata}: %{x:+.1f} points<extra></extra>",
+            )
         )
-
-        inc_totals = inc.groupby("FullSubType")["Quantity"].sum().sort_values(ascending=False)
-        inc_types = inc_totals.index.tolist()
-
-        exp_rebucket_list = ["ATM", "Gifts", "Work Bill", " "]  # " ": unmapped
-        exp_rebucket_map = {k: k if k not in exp_rebucket_list else "Others" for k in exp.FullType.unique()}
-        exp["FullType"] = exp["FullType"].replace(exp_rebucket_map)
-
-        exp_totals = exp.groupby("FullType")["Quantity"].sum().sort_values(ascending=False)
-        exp_types = exp_totals.index.tolist()
-
-        # 5) Generate wide-ranging palettes via interpolation
-        n_inc, n_exp = len(inc_types), len(exp_types)
-        x = np.linspace(0.2, 0.8, n_inc)
-        cool_colors = sample_colorscale("PuBuGn", list(x))[::-1]
-        x = np.linspace(0.0, 0.8, n_exp)
-        warm_colors = sample_colorscale("YlOrRd", list(x))[::-1]
-
-        # 3) Plot: shift incomes to the left, expenses to the right
-        bar_width = 0.35
-        group_spacing = 0.4
-
-        fig = go.Figure()
-
-        # stacked income bars (left of each month)
-        for i, ftype in enumerate(inc_types):
-            grp = pd.DataFrame(pd.pivot_table(inc[inc.FullSubType == ftype], index=['Month', 'FullSubType'], values='Quantity', aggfunc='sum').to_records())
-            fig.add_trace(
-                go.Bar(
-                    x=[pos[m] - group_spacing / 2 for m in grp["Month"]],
-                    y=grp["Quantity"],
-                    name=ftype,
-                    marker_color=cool_colors[i % len(cool_colors)],
-                    width=bar_width,
-                    customdata=[f"{ft}: ${q:,.0f}" for (ft, q) in zip(grp.FullSubType, grp.Quantity)],
-                    hovertemplate="%{customdata}<extra></extra>",
-                )
-            )
-
-        # — stacked expense bars (warm colors, right) —
-        for i, ftype in enumerate(exp_types):
-            grp = pd.DataFrame(pd.pivot_table(exp[exp.FullType == ftype], index=['Month', 'FullType'], values='Quantity', aggfunc='sum').to_records())
-            fig.add_trace(
-                go.Bar(
-                    x=[pos[m] + group_spacing / 2 for m in grp["Month"]],
-                    y=grp["Quantity"],
-                    name=ftype,
-                    marker_color=warm_colors[i % len(warm_colors)],
-                    width=bar_width,
-                    customdata=[f"{ft}: ${q:,.0f}" for (ft, q) in zip(grp.FullType, grp.Quantity)],
-                    hovertemplate="%{customdata}<extra></extra>",
-                )
-            )
-
+        reach = max(abs(row[3]) for row in rows)
+        fig.update_xaxes(range=[-1.8 * reach, 1.8 * reach], title="points of saving rate")  # room for the labels
+        fig.update_yaxes(
+            tickvals=list(range(len(rows))),
+            ticktext=[f"<span style='font-size:0.85em;color:#666666'>{row[0]}</span>" if row[4] else row[0] for row in rows],
+            range=[len(rows) - 0.4, -0.6],
+            showgrid=False,
+        )
         fig.update_layout(
-            barmode="stack",
-            title=f"Monthly Salary ({'excl.' if exclude_bonus else 'incl.'} bonus) versus Spending by Type",
-            xaxis=dict(tickmode="array", tickvals=list(pos.values()), ticktext=months, title="Month"),
-            yaxis=dict(title="Amount"),
-            margin=dict(t=50, b=5, l=0, r=0),
+            title=f"Why the saving rate went from {rate_before:.1f}% to {rate_after:.1f}% ({rate_after - rate_before:+.1f} points)"
+            f"<br><span style='font-size:0.8em'>{year} compared with {names}</span>",
+            height=140 + 22 * len(rows),
+            margin=dict(t=75, b=40, l=10, r=10),
         )
-
         return fig

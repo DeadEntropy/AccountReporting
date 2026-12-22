@@ -4,17 +4,12 @@ from datetime import date, datetime
 import pandas as pd
 
 from bkwebapp.callbacks import (clicked_asset, get_flow_range, get_saving_rates, get_value_dates, period_label,
-                                previous_month, reconcile_category, resolve_row_index)
+                                reconcile_category, resolve_row_index)
 from bkwebapp import defaults
 from bkwebapp.layouts.control_panel import year_options
 
 
 class TestCallbacks(unittest.TestCase):
-    def test_previous_month_wraps_to_previous_december(self):
-        """January must wrap to December of the previous year (month 0 caused empty saving-rate data)."""
-        self.assertEqual(previous_month(2026, 1), (2025, 12))
-        self.assertEqual(previous_month(2026, 6), (2026, 5))
-
     def test_date_helpers_are_importable_and_distinct(self):
         """The flow window must not reach back into the previous year's closing snapshot."""
         self.assertEqual(get_value_dates(2026), [datetime(2025, 12, 31), datetime(2026, 12, 31)])

@@ -69,6 +69,7 @@ def get_tab_1(
     period="",
     saving_rate=float("nan"),
     saving_rate_with_bonus=float("nan"),
+    saving_rate_detail="",
 ):
     """Returns the layout of the first tab.
 
@@ -143,7 +144,7 @@ def get_tab_1(
                                     dbc.CardBody(
                                         [
                                             html.H4("Saving Rate", className="card-title"),
-                                            html.H2(format_rate(saving_rate), className="card-text fw-bold"),
+                                            html.H2(format_rate(saving_rate), className="card-text fw-bold", title=saving_rate_detail),
                                             card_note(f"{format_rate(saving_rate_with_bonus)} with bonus"),
                                         ]
                                     ),
@@ -534,8 +535,8 @@ def get_tab_3(capital_df, capital_fig):
     )
 
 
-def get_tab_4(income_vs_expenses, saving_ratio_annual, saving_ratio_monthly):
-    """Returns the layout of the 'Saving Rate' tab"""
+def get_tab_4(saving_rate_history, compare_years):
+    """Returns the layout of the 'Saving Rate' tab; compare_years: the years the selected one can be compared with"""
 
     return dbc.Row(
         [
@@ -544,14 +545,26 @@ def get_tab_4(income_vs_expenses, saving_ratio_annual, saving_ratio_monthly):
                 children=[
                     dbc.Row(
                         [
-                            dbc.Col(dcc.Graph(id="saving_ratio_annual_fig", figure=saving_ratio_annual), width=6),
-                            dbc.Col(dcc.Graph(id="saving_ratio_monthly_fig", figure=saving_ratio_monthly), width=6),
-                        ],
-                        className=PANEL_CLASS,
-                    ),
-                    dbc.Row(
-                        [
-                            dbc.Col(dcc.Graph(id="income_vs_expenses_fig", figure=income_vs_expenses), width=12),
+                            dbc.Col(dcc.Graph(id="saving_rate_history_fig", figure=saving_rate_history), width=6),
+                            dbc.Col(
+                                [
+                                    html.Label("Compare with (several years: their average)", htmlFor="saving-rate-compare"),
+                                    dcc.Dropdown(
+                                        id="saving-rate-compare",
+                                        options=[{"label": str(year), "value": year} for year in reversed(compare_years)],
+                                        value=compare_years[-1:],
+                                        multi=True,
+                                    ),
+                                    dcc.Graph(id="saving_rate_change_fig"),
+                                    html.Div(
+                                        "Blue raises the saving rate, orange lowers it. Salary: the effect of earning more or "
+                                        "less with the same spending. The dark bars add up to the change; the light ones break "
+                                        "down the spending worth a point or more.",
+                                        style={"fontSize": "0.85em", "color": "#666666"},
+                                    ),
+                                ],
+                                width=6,
+                            ),
                         ],
                         className=PANEL_CLASS,
                     ),
