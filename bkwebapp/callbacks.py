@@ -200,7 +200,7 @@ def register_callbacks(app, source: DataSource, salary_settings: SalarySettings)
         names = [tabs.friendly_name(name) for name in fig.data[0].x]
         # as tick labels: two employers can share a display name, and equal positions would overlap
         fig.update_xaxes(tickvals=list(fig.data[0].x), ticktext=names)
-        fig.update_traces(text=names)
+        fig.update_traces(text=names, hovertemplate="%{text}: %{customdata}<extra></extra>")
         fig.update_layout(title=f"Income and spending, {period_label(selected_year, snapshot.last_date)}")
         return fig
 

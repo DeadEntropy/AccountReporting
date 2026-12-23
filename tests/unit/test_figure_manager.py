@@ -190,9 +190,10 @@ class TestFigureManager:
 
     def test_unmatched_transfers_keeps_same_day_transfers_apart_but_not_a_purchase_and_its_cash(self, config):
         transfer = ("Transfer", "Transfer", "Intra-Account Transfers")
-        amounts = [("2023-03-01", -1000.0), ("2023-03-01", -2000.0), ("2023-03-03", 995.0), ("2023-03-04", 1990.0)]
-        amounts += [("2023-06-01", -5000.0), ("2023-06-01", 4800.0)]
-        fm = _build_figure_manager(config, [(date, value, "USD", *transfer) for date, value in amounts])
+        amounts = [("2023-03-01", -1000.0, "USD"), ("2023-03-01", -2000.0, "USD"), ("2023-03-01", 3000.0, "USD")]
+        amounts += [("2023-03-03", 995.0, "USD"), ("2023-03-04", 1990.0, "USD"), ("2023-03-05", -2985.0, "USD")]
+        amounts += [("2023-06-01", -5000.0, "USD"), ("2023-06-01", 3200.0, "GBP")]  # a purchase, at 1.5: 4800 USD
+        fm = _build_figure_manager(config, [(*amount, *transfer) for amount in amounts])
         df = fm.transformation_manager.data_manager.transactions
         df["Type"], df["FacingAccount"] = "IAT", None
         unmatched = fm.transformation_manager.get_unmatched_transfers(datetime(2023, 1, 1), datetime(2023, 12, 31))

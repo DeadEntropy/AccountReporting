@@ -107,6 +107,8 @@ def test_every_callback_renders(dashboard, year):
     assert callbacks["update_tab_1"](year) is not None
     closing = [callbacks["update_waterfall"](value, year).data[0].x[-1] for value in (None, [], ["include_capital_gain"])]
     assert closing == ["Wealth change excl. market"] * 2 + ["Wealth change"]
+    waterfall = callbacks["update_waterfall"](None, year)
+    assert "%{x}" not in waterfall.data[0].hovertemplate and waterfall.data[0].text == waterfall.layout.xaxis.ticktext
     options, category = callbacks["update_category_options"](year, defaults.DEFAULT_CATEGORY)
     assert options, "the category dropdown must not be empty"
     for option in options:
