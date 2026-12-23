@@ -254,7 +254,8 @@ def register_callbacks(app, source: DataSource, salary_settings: SalarySettings)
         get_all_categories drops anything below THRESHOLD, so the material categories differ from
         period to period. Options built once for the default year would let the user pick a category
         with no data in the selected period (tab 2 renders empty) and hide ones that do have data."""
-        categories = prepare_categories(source.current, resolve_period(selected, source.current))
+        snapshot = source.current
+        categories = prepare_categories(snapshot, resolve_period(selected, snapshot))
         return category_options(categories), reconcile_category(categories, current_category)
 
     @app.callback(
@@ -358,7 +359,7 @@ def register_callbacks(app, source: DataSource, salary_settings: SalarySettings)
         income_vs_expenses = figure_manager.get_income_vs_expenses(get_flow_range(period))
         for bar in income_vs_expenses.data:
             bar.name = tabs.friendly_name(bar.name)
-            bar.hovertemplate = f"{bar.name}: $%{{y:,.0f}}<extra></extra>"
+            bar.hovertemplate = f"%{{hovertext}}, {bar.name}: $%{{y:,.0f}}<extra></extra>"
         income_vs_expenses.update_layout(title=f"Monthly salary (without bonus) and spending, {period.label}")
 
         return tabs.get_tab_4(history, years[:-1], income_vs_expenses)

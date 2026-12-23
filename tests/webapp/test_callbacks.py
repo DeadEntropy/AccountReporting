@@ -118,6 +118,11 @@ class TestResolvePeriod(unittest.TestCase):
         self.assertEqual(self.dates(["2026-12-24", "2026-12-31"]), ("2026-12-20", "2026-12-20", None))  # after it: its last day
         self.assertEqual(self.dates(["2025-01-01", "2025-12-31"]), ("2025-01-01", "2025-12-31", 2025))
 
+    def test_a_preset_that_is_a_calendar_year(self):
+        """The last 12 months of data that stops on 31-Dec: the same figures as that year."""
+        snapshot = SimpleNamespace(first_date=date(2013, 11, 5), last_date=date(2025, 12, 31), prices_last_date=date(2025, 12, 31))
+        self.assertEqual(resolve_period("1Y", snapshot), resolve_period(2025, snapshot))
+
     def test_compared_with_the_same_dates_whole_years_earlier(self):
         def earlier(selected):
             period = resolve_period(selected, self.SNAPSHOT).earlier()

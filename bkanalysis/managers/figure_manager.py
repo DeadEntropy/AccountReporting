@@ -802,8 +802,9 @@ class FigureManager:
                     name=ftype,
                     marker_color=cool_colors[i % len(cool_colors)],
                     width=bar_width,
+                    hovertext=grp["Month"],  # not every month has its label on the axis
                     customdata=[f"{ft}: ${q:,.0f}" for (ft, q) in zip(grp.FullSubType, grp.Quantity)],
-                    hovertemplate="%{customdata}<extra></extra>",
+                    hovertemplate="%{hovertext}, %{customdata}<extra></extra>",
                 )
             )
 
@@ -817,8 +818,9 @@ class FigureManager:
                     name=ftype,
                     marker_color=warm_colors[i % len(warm_colors)],
                     width=bar_width,
+                    hovertext=grp["Month"],  # not every month has its label on the axis
                     customdata=[f"{ft}: ${q:,.0f}" for (ft, q) in zip(grp.FullType, grp.Quantity)],
-                    hovertemplate="%{customdata}<extra></extra>",
+                    hovertemplate="%{hovertext}, %{customdata}<extra></extra>",
                 )
             )
 

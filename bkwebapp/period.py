@@ -50,11 +50,12 @@ def resolve_period(selected, snapshot):
     first = pd.Timestamp(snapshot.first_date)
     last = pd.Timestamp(max(d for d in (snapshot.last_date, snapshot.prices_last_date) if d is not None))
     if selected == ALL_HISTORY:
-        return date_range(first, last)
-    if isinstance(selected, str):
+        start, end = first, last
+    elif isinstance(selected, str):
         _, months = defaults.PERIOD_PRESETS[selected]
-        return date_range(max(first, last - pd.DateOffset(months=months) + pd.Timedelta(days=1)), last)
-    start, end = (pd.Timestamp(day) for day in selected)
+        start, end = max(first, last - pd.DateOffset(months=months) + pd.Timedelta(days=1)), last
+    else:
+        start, end = (pd.Timestamp(day) for day in selected)
     if start == pd.Timestamp(start.year, 1, 1) and end == pd.Timestamp(start.year, 12, 31):
         return calendar_year(start.year, snapshot.last_date)
     return date_range(min(start, last), min(end, last))  # not after the data: its last day at least
