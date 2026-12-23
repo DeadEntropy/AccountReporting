@@ -291,10 +291,11 @@ def register_callbacks(app, source: DataSource, salary_settings: SalarySettings)
         row_idx = resolve_row_index(active_cell["row"], derived_virtual_indices)
         asset = clicked_asset(table_rows, row_idx)
 
-        if asset in FigureManager.CAPITAL_SUMMARY_ROWS:
-            raise exceptions.PreventUpdate
+        snapshot = source.current
+        if asset not in set(snapshot.transformation_manager.get_values_by_asset(flow_range).reset_index().AssetMapped):
+            raise exceptions.PreventUpdate  # a total, or an asset the current data no longer has
 
-        fig = source.current.figure_manager.get_capital_gain_brkdn(date_range=flow_range, asset_to_plot=asset)[1]
+        fig = snapshot.figure_manager.get_capital_gain_brkdn(date_range=flow_range, asset_to_plot=asset)[1]
         return fig, tabs.capital_row_styles(asset)
 
     @app.callback(

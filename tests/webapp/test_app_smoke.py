@@ -120,10 +120,10 @@ def test_every_callback_renders(dashboard, year):
     assert callbacks["update_saving_rate_change"](None, year) is not None
     click = {"row": 0, "column": 0, "column_id": "Asset Code"}
     assert callbacks["update_capital"](click, None, [{"AssetMapped": "VTI"}], year) is not None
-    assert callbacks["update_capital"](click, None, [{"AssetMapped": "SOLD SINCE"}], year) is not None  # -> largest
     _, styles = callbacks["update_capital"](click, None, [{"AssetMapped": "VTI"}], year)
     assert any(style["if"].get("filter_query") == '{AssetMapped} = "VTI"' for style in styles)
-    for cell, rows in ((None, None), (click, [{"AssetMapped": "Total"}])):  # no click, or not on an asset
+    # no click, or not on an asset of the data
+    for cell, rows in ((None, None), (click, [{"AssetMapped": "Total"}]), (click, [{"AssetMapped": "SOLD SINCE"}])):
         with pytest.raises(exceptions.PreventUpdate):
             callbacks["update_capital"](cell, None, rows, year)
 
@@ -136,13 +136,6 @@ def test_the_saving_rate_change_only_reads_the_years_offered(dashboard, monkeypa
     callbacks["update_saving_rate_change"]([1900], YEAR - 1)
     assert [args[1] for args in seen] == [[YEAR - 2, YEAR - 1], [YEAR - 2]]
     assert seen[0][3].year == YEAR and seen[1][3] is None  # only a year in progress is cut
-
-
-def test_the_table_rows_that_are_not_assets_are_known(dashboard):
-    """update_capital ignores clicks on them."""
-    app, callbacks = dashboard
-    table = next(c for c in callbacks["update_tab_3"](YEAR)._traverse() if getattr(c, "id", None) == "capital_tbl")
-    assert {row["AssetMapped"] for row in table.data} - {"VTI"} <= set(FigureManager.CAPITAL_SUMMARY_ROWS)
 
 
 def test_labels():
