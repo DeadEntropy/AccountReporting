@@ -128,7 +128,7 @@ def register_callbacks(app, source: DataSource, salary_settings: SalarySettings)
 
         df_cash_account_type = transformation_manager.get_price_comparison_on_dates(value_dates[0], value_dates[1], True)
 
-        df_accounts = transformation_manager.get_price_comparison_on_dates(value_dates[0], value_dates[1], False)
+        df_accounts = transformation_manager.get_price_comparison_on_dates(value_dates[0], value_dates[1], False, threshold=0)
         account_types = snapshot.transformation_manager.data_manager.map_account_type
         df_accounts.insert(0, tabs.ACCOUNT_TYPE, [account_types.loc[account] for account in df_accounts.Account])
 

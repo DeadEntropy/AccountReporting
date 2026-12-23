@@ -11,6 +11,7 @@ from dash import exceptions
 
 from bkanalysis.managers import DataManager, FigureManager, MarketManager, TransformationManager
 from bkwebapp import app as webapp
+from bkwebapp import callbacks as webapp_callbacks
 from bkwebapp import defaults, tabs
 
 YEAR = datetime.today().year
@@ -155,6 +156,24 @@ def test_account_tooltips_name_the_accounts_of_each_type():
     saving, auto = (row["AccountType"]["value"] for row in tabs.account_tooltips(accounts, ["saving", "auto"]))
     assert saving == "- Big: −$900\n- Small: $5"
     assert auto == "No account with a balance"
+
+
+def test_account_tooltips_get_the_small_balances(dashboard, monkeypatch):
+    """The tables count an account under 100 as 0; its tooltip must still show the real balance."""
+    _, callbacks = dashboard
+    seen = {}
+    real = tabs.get_tab_1
+
+    def spy(*args):
+        seen["accounts"] = args[-1]
+        return real(*args)
+
+    monkeypatch.setattr(tabs, "get_tab_1", spy)
+    # one payment of 45 by card at the first date, two at the second
+    dates = [pd.Timestamp(YEAR - 1, 1, 31), pd.Timestamp(YEAR - 1, 2, 28)]
+    monkeypatch.setattr(webapp_callbacks, "get_value_dates", lambda year: dates)
+    callbacks["update_tab_1"](YEAR - 1)
+    assert seen["accounts"].set_index("Account").loc["Credit"].tolist()[1:] == [-45.0, -90.0]
 
 
 def test_total_spending_is_the_spending_of_the_saving_rate(dashboard, monkeypatch):
