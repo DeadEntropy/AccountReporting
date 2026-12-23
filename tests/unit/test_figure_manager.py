@@ -164,6 +164,7 @@ class TestFigureManager:
         )
         dates = [datetime(2022, 12, 31), datetime(2023, 12, 31)]
         wealth, line = fm.get_figure_timeseries(dates, salary_and_spending=True).data
+        assert line.visible == "legendonly"  # shown by a click in the legend
         line = pd.Series(line.y, index=pd.DatetimeIndex(line.x))
         assert line.iloc[0] == wealth.y[0] == 3800.0
         assert line["2023-03-09"] == 3800.0

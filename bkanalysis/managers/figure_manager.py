@@ -104,6 +104,7 @@ class FigureManager:
                     y=line,
                     name="Salary and spending only",
                     line=dict(color="#2a9d5c"),
+                    visible="legendonly",  # hidden until clicked in the legend
                     customdata=line - line.iloc[0],
                     hovertemplate="%{x|%d %b %Y}: %{y:,.0f}<br>Since the start: %{customdata:+,.0f}",
                 )
