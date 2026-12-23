@@ -40,6 +40,7 @@ from bkanalysis.transforms.account_transforms import (
     script_transform,
     chasebusiness_transform,
     mortgage_script_transform,
+    vanguard_401k_transform,
 )
 from bkanalysis.config import config_helper as ch
 from bkanalysis.file_io import write_csv_atomic
@@ -128,6 +129,7 @@ class Loader:
             ("FirstRepublicMortgage", first_republic_mtg_transform),
             # ('NutmegInvestment', nutmeg_transaction_transform),
             ("UbsWealthManagement", ubs_wm_transform),
+            ("Vanguard401k", vanguard_401k_transform),
             ("MortgageScript", mortgage_script_transform),
             ("Script", script_transform),
         ]
@@ -186,6 +188,7 @@ class Loader:
             ("FirstRepublicMortgage", first_republic_mtg_transform, (), ()),
             ("NutmegInvestment", nutmeg_transaction_transform, (), ()),
             ("UbsWealthManagement", ubs_wm_transform, (), ()),
+            ("Vanguard401k", vanguard_401k_transform, (), ()),
             (None, mortgage_script_transform, (), ()),
             (None, script_transform, (), ()),
         ]
