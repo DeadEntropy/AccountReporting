@@ -138,3 +138,18 @@ class TestFidelityTransform:
         
         # Should have Apple in subcategory from first data row
         assert any('Apple' in str(sub) for sub in result['Subcategory'])
+
+
+def test_the_cash_fund_s_own_rows_are_counted_once(tmp_path, fidelity_config):
+    """A dividend of the cash fund adds to the cash once, and reinvesting it in the fund changes nothing."""
+    path = tmp_path / "fidelity.csv"
+    path.write_text(
+        "Run Date,Symbol,Quantity,Amount ($),Action,Security Description\n"
+        "01/15/2024, ,0,1000.00,TRANSFER RECEIVED,No Description\n"
+        "01/16/2024, AAPL,2,-300.00,YOU BOUGHT,Apple Inc\n"
+        "01/31/2024, USD,0,5.00,DIVIDEND RECEIVED,Cash fund\n"
+        "01/31/2024, USD,5,-5.00,REINVESTMENT,Cash fund\n"
+        "02/29/2024, USD,0,2.00,DIVIDEND RECEIVED,Cash fund\n"
+    )
+    result = fidelity_transform.load(str(path), fidelity_config)
+    assert result.groupby("Currency").Amount.sum().to_dict() == {"AAPL": 2, "USD": 707}

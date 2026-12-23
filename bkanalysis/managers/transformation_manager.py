@@ -329,7 +329,13 @@ class TransformationManager:
         df = df.assign(AssetMapped=df["Asset"].map(self.market_manager.asset_map), Date=pd.to_datetime(df["Date"]))
         df = df.merge(self.market_manager.prices["AssetPriceInRefCurrency"].reset_index(), on=["AssetMapped", "Date"])
         df["Value"] = df["Quantity"].astype(float) * df["AssetPriceInRefCurrency"].astype(float)
-        df = df.groupby(["Date", "Account", "MemoMapped"], observed=True)["Value"].sum().reset_index()
+        # rows of several assets with both signs are a purchase and its cash leg; any others are separate transfers
+        keys = ["Date", "Account", "MemoMapped"]
+        groups = df.groupby(keys, observed=True)
+        both_signs = (groups["Value"].transform("min") < 0) & (groups["Value"].transform("max") > 0)
+        purchase = both_signs & (groups["Asset"].transform("nunique") > 1)
+        df["Transfer"] = pd.Series(range(len(df)), index=df.index).mask(purchase, -1)
+        df = df.groupby([*keys, "Transfer"], observed=True)["Value"].sum().reset_index().drop(columns="Transfer")
 
         waiting, matched = [], set()
         for row in df.itertuples():

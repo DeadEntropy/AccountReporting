@@ -98,13 +98,17 @@ class TestFigureManager:
         ]
         dates = [datetime(2023, 1, 1), datetime(2023, 12, 31)]
         bars = _build_figure_manager(config, rows).get_figure_waterfall(dates, include_capital_gain=False).data[0]
-        assert list(bars.y) == ["<b>Income</b>", "Salary", "Others", "<b>Spending</b>", "Food", "Rent", "<b>Wealth change excl. market</b>"]
+        assert list(bars.customdata) == ["<b>Income</b>", "Salary", "Others", "<b>Spending</b>", "Food", "Rent", "<b>Wealth change excl. market</b>"]
         assert list(bars.x) == [None, 9000.0, 100.0, None, -2500.0, -4000.0, 2600.0]
         assert bars.text[5] == "−$4,000" and bars.measure[-1] == "total"
 
         fig = _build_figure_manager(config, rows).get_figure_waterfall(dates, include_capital_gain=False, display_name=str.upper)
-        assert [label.text for label in fig.layout.annotations] == list(fig.data[0].y)
-        assert fig.data[0].y[1] == "SALARY"
+        assert [label.text for label in fig.layout.annotations] == list(fig.data[0].customdata)
+        assert fig.data[0].customdata[1] == "SALARY"
+
+        # two categories with the same display name keep a row each
+        same = _build_figure_manager(config, rows).get_figure_waterfall(dates, include_capital_gain=False, display_name=lambda _: "Same")
+        assert len(set(same.data[0].y)) == len(same.data[0].x) == 7
 
     def test_get_saving_ratio_without_income_returns_nan(self, config):
         """A period with no income must return NaN instead of dividing by zero."""
@@ -204,6 +208,17 @@ class TestFigureManager:
         unmatched = fm.transformation_manager.get_unmatched_transfers(datetime(2023, 1, 1), datetime(2023, 12, 31))
         assert sorted(zip(unmatched.Date.dt.month, unmatched.Value)) == [(5, -300.0), (5, 300.0), (6, 300.0)]
         assert len(fm.transformation_manager.get_unmatched_transfers(datetime(2022, 1, 1), datetime(2022, 12, 31))) == 0
+
+    def test_unmatched_transfers_keeps_same_day_transfers_apart_but_not_a_purchase_and_its_cash(self, config):
+        transfer = ("Transfer", "Transfer", "Intra-Account Transfers")
+        amounts = [("2023-03-01", -1000.0, "USD"), ("2023-03-01", -2000.0, "USD"), ("2023-03-01", 3000.0, "USD")]
+        amounts += [("2023-03-03", 995.0, "USD"), ("2023-03-04", 1990.0, "USD"), ("2023-03-05", -2985.0, "USD")]
+        amounts += [("2023-06-01", -5000.0, "USD"), ("2023-06-01", 3200.0, "GBP")]  # a purchase, at 1.5: 4800 USD
+        fm = _build_figure_manager(config, [(*amount, *transfer) for amount in amounts])
+        df = fm.transformation_manager.data_manager.transactions
+        df["Type"], df["FacingAccount"] = "IAT", None
+        unmatched = fm.transformation_manager.get_unmatched_transfers(datetime(2023, 1, 1), datetime(2023, 12, 31))
+        assert list(zip(unmatched.Date.dt.month, unmatched.Value)) == [(6, -200.0)]
 
     def test_unmapped_rows_count_as_spending_in_the_history_and_the_rate(self, config):
         fm = _build_figure_manager(

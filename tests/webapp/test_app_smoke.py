@@ -105,7 +105,7 @@ def test_layout_has_every_callback_input(dashboard):
 def test_every_callback_renders(dashboard, year):
     _, callbacks = dashboard
     assert callbacks["update_tab_1"](year) is not None
-    closing = [callbacks["update_waterfall"](value, year).data[0].y[-1] for value in (None, [], ["include_capital_gain"])]
+    closing = [callbacks["update_waterfall"](value, year).data[0].customdata[-1] for value in (None, [], ["include_capital_gain"])]
     assert closing == ["<b>Wealth change excl. market</b>"] * 2 + ["<b>Wealth change</b>"]
     options, category = callbacks["update_category_options"](year, defaults.DEFAULT_CATEGORY)
     assert options, "the category dropdown must not be empty"
@@ -233,3 +233,7 @@ def app_layout_token(dashboard):
         return None
 
     return find(layout)
+
+
+def test_payments_without_a_category_have_a_name():
+    assert tabs.friendly_name(" ") == "Not categorised yet"

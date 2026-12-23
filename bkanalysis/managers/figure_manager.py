@@ -421,7 +421,8 @@ class FigureManager:
             go.Waterfall(
                 orientation="h",
                 measure=["relative"] * (len(rows) - 1) + ["total"],
-                y=labels,
+                y=list(range(len(rows))),  # not the labels: two employers can share a display name, and equal positions would overlap
+                customdata=labels,
                 x=values,
                 text=amounts,
                 textposition="outside",
@@ -430,7 +431,7 @@ class FigureManager:
                 decreasing_marker_color="#FF4136",
                 totals_marker_color="#4499FF",
                 connector_line={"color": "#999999", "width": 1},
-                hovertemplate="%{y}: %{text}<extra></extra>",
+                hovertemplate="%{customdata}: %{text}<extra></extra>",
             )
         )
 

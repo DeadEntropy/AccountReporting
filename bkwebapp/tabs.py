@@ -79,6 +79,7 @@ def get_iat_warning(iat_imbalance, unmatched=None, threshold=500):
         details = html.Details(
             [
                 html.Summary("Show the transfers to check"),
+                html.Small("Found by comparing amounts and dates: a lead, which may not explain the whole difference."),
                 html.Ul(
                     [html.Li(f"{t.Date:%d-%b-%Y}, {t.Account}: {format_money(t.Value)} ({t.MemoMapped})") for t in shown.itertuples()]
                     + ([html.Li(f"and {more} smaller")] if more else []),

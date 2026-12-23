@@ -15,6 +15,7 @@ CATEGORY_LEVELS = {"MasterType": "Groups", "Type": "Categories", "SubType": "Sub
 
 # How to show the FullTypes of the mappings (the others are shown as they are)
 CATEGORY_NAMES = {
+    " ": "Not categorised yet",  # payments whose memo is not mapped
     "ATM": "Cash withdrawals",
     "Capital Gain": "Dividends & realised gains",
     "Cloth & Decoration": "Shopping",
