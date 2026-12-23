@@ -106,7 +106,7 @@ def test_every_callback_renders(dashboard, year):
     _, callbacks = dashboard
     assert callbacks["update_tab_1"](year) is not None
     closing = [callbacks["update_waterfall"](value, year).data[0].y[-1] for value in (None, [], ["include_capital_gain"])]
-    assert closing == ["Wealth change excl. market"] * 2 + ["Wealth change"]
+    assert closing == ["<b>Wealth change excl. market</b>"] * 2 + ["<b>Wealth change</b>"]
     options, category = callbacks["update_category_options"](year, defaults.DEFAULT_CATEGORY)
     assert options, "the category dropdown must not be empty"
     for option in options:
