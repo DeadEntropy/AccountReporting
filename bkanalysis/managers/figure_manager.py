@@ -402,6 +402,7 @@ class FigureManager:
         # not "savings": this sums every flow (tax, dividends, one-offs), the saving rate only salary and spending
         total_label = "Wealth change" if include_capital_gain else "Wealth change excl. market"
         total = categorised_flows.sum()
+        amounts = [f"{'−' if x < 0 else '+'}${abs(x):,.0f}" for x in [*categorised_flows, total]]
 
         # The "total" measure is drawn by Plotly as the running sum of the preceding "relative" bars, whatever the value
         # supplied for it.
@@ -411,9 +412,8 @@ class FigureManager:
                 measure=["relative"] * len(categorised_flows) + ["total"],
                 y=[*categorised_flows.index, total_label],
                 x=[*categorised_flows, total],
-                text=[f"{'−' if x < 0 else '+'}${abs(x):,.0f}" for x in [*categorised_flows, total]],
-                textposition="outside",
-                cliponaxis=False,
+                text=amounts,
+                textposition="none",
                 increasing_marker_color="#257de0",
                 decreasing_marker_color="#f47230",
                 totals_marker_color="#00b894",
@@ -423,11 +423,22 @@ class FigureManager:
         )
 
         title = f"Income/Spending Summary {date_range[1].year}" if date_range is not None else "Income/Spending Summary"
-        running = [0.0, *categorised_flows.cumsum()]
-        room = (max(running) - min(running)) * 0.15  # for the amounts beside the bars
-        fig.update_xaxes(range=[min(running) - (room if min(running) < 0 else 0), max(running) + room], tickprefix="$")
-        fig.update_yaxes(autorange="reversed")
-        fig.update_layout(showlegend=False, margin=dict(t=50, l=10, r=10, b=30), height=110 + 28 * (len(categorised_flows) + 1), title=title)
+        # read as a table: the label, its amount in a column, then the bar, on rows shaded in turn
+        for i, amount in enumerate(amounts):
+            last = i == len(amounts) - 1
+            fig.add_annotation(
+                xref="paper", x=0, xanchor="right", xshift=-8, y=i, showarrow=False, text=f"<b>{amount}</b>" if last else amount
+            )
+            if i % 2 == 0:
+                fig.add_shape(
+                    type="rect", xref="paper", x0=-1, x1=1, y0=i - 0.5, y1=i + 0.5, fillcolor="#f1f5fa", line_width=0, layer="below"
+                )
+        fig.add_hline(y=len(amounts) - 1.5, line_color="#999999", line_width=1)
+        fig.update_xaxes(showgrid=False, showticklabels=False, zeroline=True, zerolinecolor="#cccccc")
+        fig.update_yaxes(range=[len(amounts) - 0.5, -0.5], showgrid=False, ticklabelstandoff=85, tickfont_size=13)
+        fig.update_annotations(font_size=13)
+        fig.update_layout(showlegend=False, margin=dict(t=50, l=10, r=10, b=10), height=60 + 28 * len(amounts), title=title)
+        fig.update_layout(plot_bgcolor="rgba(0,0,0,0)")
 
         return fig
 
