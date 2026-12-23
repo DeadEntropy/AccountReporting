@@ -503,7 +503,7 @@ def get_tab_3(capital_df, capital_fig):
     )
 
 
-def get_tab_4(saving_rate_history, compare_years):
+def get_tab_4(saving_rate_history, compare_years, income_vs_expenses):
     """Returns the layout of the 'Saving Rate' tab; compare_years: the years the selected one can be compared with"""
 
     return dbc.Row(
@@ -533,6 +533,12 @@ def get_tab_4(saving_rate_history, compare_years):
                                 ],
                                 width=6,
                             ),
+                        ],
+                        className=PANEL_CLASS,
+                    ),
+                    dbc.Row(
+                        [
+                            dbc.Col(dcc.Graph(id="income_vs_expenses_fig", figure=income_vs_expenses), width=12),
                         ],
                         className=PANEL_CLASS,
                     ),
