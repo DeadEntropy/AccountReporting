@@ -196,6 +196,12 @@ class TestInteractiveUnchanged:
             for name, rows in before.items():
                 pd.testing.assert_frame_equal(pd.read_csv(mapping_dir / name), rows)
 
+    def test_a_skipped_memo_keeps_its_name_when_its_key_is_learned_later(self, config, monkeypatch):
+        answers = iter(["", "TESCO"])  # CORNER 1 skipped, CORNER 2 named
+        monkeypatch.setattr("builtins.input", lambda *_a: next(answers))
+        df = Process(config).process(transactions(["Corner 1", "Corner 2", "Corner 1", "Corner 3"]))
+        assert list(df.MemoMapped) == ["CORNER 1", "TESCO", "CORNER 1", "TESCO"]
+
     def test_a_skipped_memo_keeps_the_type_of_its_own_name(self, config, monkeypatch):
         monkeypatch.setattr("builtins.input", lambda *_a: "")
         df = Process(config).process(transactions(["Tesco"]))

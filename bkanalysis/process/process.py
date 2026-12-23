@@ -144,10 +144,12 @@ class Process:
         def lookup(memo):
             if memo in mapping:
                 return mapping[memo]
+            if memo in self.unmapped_memos:  # skipped earlier in this run: a later answer for its key must not rename it
+                return self._mapping_unattended(memo, mapping)
             key = memo_key(memo)
             if key in by_key:
                 return by_key[key]
-            if not self.interactive or memo in self.unmapped_memos:  # unattended, or already skipped in this run
+            if not self.interactive:
                 return self._mapping_unattended(memo, mapping)
             value = get_missing_map(memo, mapping)
             if value == "":  # skipped: as in an unattended run
