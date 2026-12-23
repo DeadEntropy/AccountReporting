@@ -429,10 +429,10 @@ class FigureManager:
             fig.add_annotation(
                 xref="paper", x=0, xanchor="right", xshift=-8, y=i, showarrow=False, text=f"<b>{amount}</b>" if last else amount
             )
-            if i % 2 == 0:
-                fig.add_shape(
-                    type="rect", xref="paper", x0=-1, x1=1, y0=i - 0.5, y1=i + 0.5, fillcolor="#f1f5fa", line_width=0, layer="below"
-                )
+            fig.add_shape(
+                type="rect", xref="paper", x0=-1, x1=1, y0=i - 0.5, y1=i + 0.5, layer="below",
+                fillcolor="#d9e4f1" if i % 2 == 0 else "#ffffff", line={"color": "#b8c4d2", "width": 1},
+            )
         fig.add_hline(y=len(amounts) - 1.5, line_color="#999999", line_width=1)
         fig.update_xaxes(showgrid=False, showticklabels=False, zeroline=True, zerolinecolor="#cccccc")
         fig.update_yaxes(range=[len(amounts) - 0.5, -0.5], showgrid=False, ticklabelstandoff=85, tickfont_size=13)
