@@ -92,7 +92,7 @@ def load_amortized(name: str, data: dict) -> pd.DataFrame:
         raise ValueError(f"Amortized entry '{name}': {e}") from e
 
     cents = round(amount * 100)
-    monthly = cents // months
+    monthly = abs(cents) // months * (1 if cents > 0 else -1)  # rounded towards 0: the last one keeps the sign
     costs = [monthly] * (months - 1) + [cents - monthly * (months - 1)]
 
     df = pd.DataFrame(

@@ -144,7 +144,12 @@ class TestAmortizedIncome:
         df = load(tmp_path, a=amortized(**self.ENTRY))
         assert dates(df) == ["2025-01-15", "2025-02-15", "2025-03-15", "2025-11-15"]
         assert list(df.Memo) == ["CONTRIBUTIONS"] * 3 + ["ROLLOVER"]
-        assert list(df.Amount) == [33.34, 33.34, 33.32, -100.0]
+        assert list(df.Amount) == [33.33, 33.33, 33.34, -100.0]
+        assert df.Amount.sum() == pytest.approx(0)
+
+    def test_rounding_never_turns_a_month_into_a_cost(self):
+        df = script_transform.load_amortized("a", amortized(**{**self.ENTRY, "amount": -1.0, "months": 24}))
+        assert (df.Amount.iloc[1:] > 0).all()
         assert df.Amount.sum() == pytest.approx(0)
 
     @pytest.mark.parametrize("received, problems", [(100.0, 0), (-100.0, 1)])
