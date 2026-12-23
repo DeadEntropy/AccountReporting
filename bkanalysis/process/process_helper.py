@@ -61,6 +61,9 @@ def get_missing_map(memo, mapping):
         value = input(f'Please enter the mapping for "{memo}:').upper()
         value = _confirm_similar_existing_value(value, mapping)
 
+    if value.strip() == "":  # skipped (Enter, or Esc in VS Code): nothing to save
+        return ""
+
     mapping[memo] = value
     return value.strip().upper()
 
@@ -79,6 +82,9 @@ def get_missing_type(memo, mapping_a, mapping_b):
         pass
 
     t = t.strip().upper()
+    if t == "":  # skipped: nothing to save
+        return "", ""
+
     if " " not in t:
         mapping_a[memo] = t
         mapping_b[memo] = ""

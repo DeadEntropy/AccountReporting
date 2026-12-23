@@ -12,6 +12,8 @@ from bkanalysis.salary import Salary
 from bkanalysis.managers.transformation_manager import TransformationManager
 from bkanalysis.managers.manager_helper import is_ccy
 
+from plotly.colors import sample_colorscale
+import numpy as np
 
 
 class FigureManager:
@@ -736,4 +738,97 @@ class FigureManager:
             height=140 + 22 * len(rows),
             margin=dict(t=75, b=40, l=10, r=10),
         )
+        return fig
+
+    def get_income_vs_expenses(self, date_range: list = None, exclude_bonus: bool = True, exclude_iat: bool = True) -> go.Figure:
+        """Generates a bar chart comparing salary vs spending, with the definitions of get_saving_ratio"""
+        transactions = self.transformation_manager.get_flow_values(date_range[0], date_range[1], include_iat=not exclude_iat)
+        transactions = transactions.reset_index().rename(columns={"Value": "Quantity"})
+        transactions["Quantity"] = transactions["Quantity"].astype(float)
+
+        if exclude_iat:
+            transactions = transactions[~transactions.FullMasterType.isin(["Intra-Account Transfers"])]
+        if exclude_bonus:
+            transactions = transactions[~transactions.FullSubType.isin(["UBS Bonus"])]
+
+        # transactions["Month"] = transactions["Date"].dt.to_period("M")
+        df = transactions.copy()
+        df["Month"] = df["Date"].dt.strftime("%Y-%m")
+        df = df.sort_values("Month")
+
+        # 1) Build a sorted list of your month labels
+        months = sorted(df["Month"].unique())  # e.g. ["2024-01","2024-02",…]
+        pos = {m: i for i, m in enumerate(months)}  # map each month to 0,1,2,…
+
+        # 2) Aggregate incomes & expenses by FullType
+        inc = df[df.FullType == "Salary"].groupby(["Month", "FullSubType"], observed=True, as_index=False).Quantity.sum()
+        exp = (
+            df[self.is_spending(df)]
+            .groupby(["Month", "FullType", "FullSubType"], observed=True, as_index=False)
+            .Quantity.sum()
+            .assign(Quantity=lambda d: -d.Quantity)  # not abs(): a refund lowers the spending
+        )
+
+        inc_totals = inc.groupby("FullSubType")["Quantity"].sum().sort_values(ascending=False)
+        inc_types = inc_totals.index.tolist()
+
+        exp_rebucket_list = ["ATM", "Gifts", "Work Bill", " "]  # " ": unmapped
+        exp_rebucket_map = {k: k if k not in exp_rebucket_list else "Others" for k in exp.FullType.unique()}
+        exp["FullType"] = exp["FullType"].replace(exp_rebucket_map)
+
+        exp_totals = exp.groupby("FullType")["Quantity"].sum().sort_values(ascending=False)
+        exp_types = exp_totals.index.tolist()
+
+        # 5) Generate wide-ranging palettes via interpolation
+        n_inc, n_exp = len(inc_types), len(exp_types)
+        x = np.linspace(0.2, 0.8, n_inc)
+        cool_colors = sample_colorscale("PuBuGn", list(x))[::-1]
+        x = np.linspace(0.0, 0.8, n_exp)
+        warm_colors = sample_colorscale("YlOrRd", list(x))[::-1]
+
+        # 3) Plot: shift incomes to the left, expenses to the right
+        bar_width = 0.35
+        group_spacing = 0.4
+
+        fig = go.Figure()
+
+        # stacked income bars (left of each month)
+        for i, ftype in enumerate(inc_types):
+            grp = pd.DataFrame(pd.pivot_table(inc[inc.FullSubType == ftype], index=['Month', 'FullSubType'], values='Quantity', aggfunc='sum').to_records())
+            fig.add_trace(
+                go.Bar(
+                    x=[pos[m] - group_spacing / 2 for m in grp["Month"]],
+                    y=grp["Quantity"],
+                    name=ftype,
+                    marker_color=cool_colors[i % len(cool_colors)],
+                    width=bar_width,
+                    customdata=[f"{ft}: ${q:,.0f}" for (ft, q) in zip(grp.FullSubType, grp.Quantity)],
+                    hovertemplate="%{customdata}<extra></extra>",
+                )
+            )
+
+        # — stacked expense bars (warm colors, right) —
+        for i, ftype in enumerate(exp_types):
+            grp = pd.DataFrame(pd.pivot_table(exp[exp.FullType == ftype], index=['Month', 'FullType'], values='Quantity', aggfunc='sum').to_records())
+            fig.add_trace(
+                go.Bar(
+                    x=[pos[m] + group_spacing / 2 for m in grp["Month"]],
+                    y=grp["Quantity"],
+                    name=ftype,
+                    marker_color=warm_colors[i % len(warm_colors)],
+                    width=bar_width,
+                    customdata=[f"{ft}: ${q:,.0f}" for (ft, q) in zip(grp.FullType, grp.Quantity)],
+                    hovertemplate="%{customdata}<extra></extra>",
+                )
+            )
+
+        step = len(months) // 36 + 1  # over 3 years or so, not every month has its label: they would overlap
+        fig.update_layout(
+            barmode="stack",
+            title=f"Monthly Salary ({'excl.' if exclude_bonus else 'incl.'} bonus) versus Spending by Type",
+            xaxis=dict(tickmode="array", tickvals=list(pos.values())[::step], ticktext=months[::step], title="Month"),
+            yaxis=dict(title="Amount"),
+            margin=dict(t=50, b=5, l=0, r=0),
+        )
+
         return fig

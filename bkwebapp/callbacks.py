@@ -345,15 +345,22 @@ def register_callbacks(app, source: DataSource, salary_settings: SalarySettings)
         [Input("period", "data")],
     )
     def update_tab_4(selected):
-        """Callback to update the 'Saving Rate' tab: by year, up to the last year of the period."""
+        """Callback to update the 'Saving Rate' tab: the rate by year, up to the last year of the period, and the months of the period."""
         snapshot = source.current
         figure_manager = snapshot.figure_manager
 
-        years = saving_rate_years(resolve_period(selected, snapshot), snapshot.first_date)
+        period = resolve_period(selected, snapshot)
+        years = saving_rate_years(period, snapshot.first_date)
         labels = {years[-1]: period_label(years[-1], snapshot.last_date)}
         history = figure_manager.get_figure_saving_rate_history(years, defaults.SAVING_RATE_GROUPS, labels)
 
-        return tabs.get_tab_4(history, years[:-1])
+        income_vs_expenses = figure_manager.get_income_vs_expenses(get_flow_range(period))
+        for bar in income_vs_expenses.data:
+            bar.name = tabs.friendly_name(bar.name)
+            bar.hovertemplate = f"{bar.name}: $%{{y:,.0f}}<extra></extra>"
+        income_vs_expenses.update_layout(title=f"Monthly salary (without bonus) and spending, {period.label}")
+
+        return tabs.get_tab_4(history, years[:-1], income_vs_expenses)
 
     @app.callback(
         Output("saving_rate_change_fig", "figure"),

@@ -180,6 +180,67 @@ class TestInteractiveUnchanged:
         assert "BATH & BODY WORKS" in set(memo_map["Memo Simple"])
         assert ("BATH AND BODY", "SHOPPING", "BEAUTY") in set(type_map.itertuples(index=False, name=None))
 
+    def test_an_empty_name_skips_the_memo_and_saves_nothing(self, config, mapping_dir, monkeypatch):
+        """Esc in VS Code answers with an empty text. Asked once per run, also for its type, and again in the next run."""
+        prompts = []
+        monkeypatch.setattr("builtins.input", lambda text="": prompts.append(text) or "")
+        before = {name: pd.read_csv(mapping_dir / name) for name in ("MemoMapping.csv", "TypeMapping.csv")}
+        for _ in range(2):
+            prompts.clear()
+            pr = Process(config)
+            df = pr.process(transactions(["Mystery Shop", "Mystery Shop", "Coffee Shop 12"]))
+            assert len(prompts) == 1
+            assert list(df.MemoMapped) == ["MYSTERY SHOP", "MYSTERY SHOP", "COFFEE"]
+            assert list(df.Type) == ["", "", "FOOD"]
+            pr.__del__()
+            for name, rows in before.items():
+                pd.testing.assert_frame_equal(pd.read_csv(mapping_dir / name), rows)
+
+    def test_a_skipped_memo_keeps_its_name_when_its_key_is_learned_later(self, config, monkeypatch):
+        answers = iter(["", "TESCO"])  # CORNER 1 skipped, CORNER 2 named
+        monkeypatch.setattr("builtins.input", lambda *_a: next(answers))
+        df = Process(config).process(transactions(["Corner 1", "Corner 2", "Corner 1", "Corner 3"]))
+        assert list(df.MemoMapped) == ["CORNER 1", "TESCO", "CORNER 1", "TESCO"]
+
+    def test_a_skipped_memo_keeps_the_type_of_its_own_name(self, config, monkeypatch):
+        monkeypatch.setattr("builtins.input", lambda *_a: "")
+        df = Process(config).process(transactions(["Tesco"]))
+        assert (df.iloc[0].MemoMapped, df.iloc[0].Type, df.iloc[0].SubType) == ("TESCO", "FOOD", "GROCERY")
+
+    def test_without_an_answer_the_files_are_not_rewritten(self, config, mapping_dir, monkeypatch):
+        """They may have been replaced while the notebook was open."""
+        monkeypatch.setattr("builtins.input", lambda *_a: "")
+        pr = Process(config)
+        pr.process(transactions(["Mystery Shop"]))
+        newer = MAPPING_FILES["MemoMapping.csv"] + "MYSTERY SHOP,TESCO\n"
+        (mapping_dir / "MemoMapping.csv").write_text(newer)
+        pr.__del__()
+        assert (mapping_dir / "MemoMapping.csv").read_text() == newer
+
+    def test_a_chosen_suggestion_with_only_a_subtype_is_saved(self, config, mapping_dir, monkeypatch):
+        with open(mapping_dir / "TypeMapping.csv", "a") as f:
+            f.write("CORNER SHOP,,GROCERY\n")
+        answers = iter(["CORNER SHOPS", "n", "1"])  # the name, not the similar one, then the first suggested type
+        monkeypatch.setattr("builtins.input", lambda *_a: next(answers))
+        with open(mapping_dir / "MemoMapping.csv", "a") as f:
+            f.write("CORNER SHOP,CORNER SHOP\n")
+        pr = Process(config)
+        df = pr.process(transactions(["Grocer round the bend"]))
+        assert (df.iloc[0].MemoMapped, df.iloc[0].Type, df.iloc[0].SubType) == ("CORNER SHOPS", "", "GROCERY")
+        pr.__del__()
+        saved = pd.read_csv(mapping_dir / "TypeMapping.csv").fillna("")
+        assert ("CORNER SHOPS", "", "GROCERY") in set(saved.itertuples(index=False, name=None))
+
+    def test_an_empty_type_keeps_the_name_and_saves_no_type(self, config, mapping_dir, monkeypatch):
+        answers = iter(["BATH AND BODY", " "])  # one question each, for two payments
+        monkeypatch.setattr("builtins.input", lambda *_a: next(answers))
+        pr = Process(config)
+        df = pr.process(transactions(["Bath & Body Works", "Bath & Body Works"]))
+        assert list(df.MemoMapped) == ["BATH AND BODY"] * 2 and list(df.Type) == ["", ""]
+        pr.__del__()
+        assert "BATH AND BODY" in set(pd.read_csv(mapping_dir / "MemoMapping.csv")["Memo Mapped"])
+        assert "BATH AND BODY" not in set(pd.read_csv(mapping_dir / "TypeMapping.csv")["Memo Mapped"])
+
     def test_missing_mapping_file_is_created(self, config, mapping_dir):
         (mapping_dir / "TypeOverrides.csv").unlink()
         Process(config)

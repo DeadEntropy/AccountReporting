@@ -66,6 +66,7 @@ class Process:
     def __init__(self, config=None, interactive=True):
         self.interactive = interactive
         self._mappings_loaded = False
+        self._answered = False  # a mapping question was answered: there is something to save
         # non-interactive mode: memos with no MemoMapping row, and mapped memos with no type
         self.unmapped_memos = set()
         self.untyped_memos = set()
@@ -124,7 +125,8 @@ class Process:
     def __del__(self):
         # Only an interactive run saves what was learned at the keyboard; an unattended run never writes a mapping.
         # Nothing to save either if the constructor failed before every mapping was loaded.
-        if not (self.interactive and self._mappings_loaded):
+        # Nor if no question was answered: the files may have been replaced since they were read.
+        if not (self.interactive and self._mappings_loaded and self._answered):
             return
         self.__save_to_csv(self.config["Mapping"], self.map_simple, "path_map")
         self.__save_to_csv(self.config["Mapping"], self.map_main, "path_map_type")
@@ -144,12 +146,17 @@ class Process:
         def lookup(memo):
             if memo in mapping:
                 return mapping[memo]
+            if memo in self.unmapped_memos:  # skipped earlier in this run: a later answer for its key must not rename it
+                return self._mapping_unattended(memo, mapping)
             key = memo_key(memo)
             if key in by_key:
                 return by_key[key]
             if not self.interactive:
                 return self._mapping_unattended(memo, mapping)
             value = get_missing_map(memo, mapping)
+            if value == "":  # skipped: as in an unattended run
+                return self._mapping_unattended(memo, mapping)
+            self._answered = True
             if key and key not in ambiguous_keys:
                 by_key[key] = value.strip().upper()  # the answer covers the same key later in this run
             return value
@@ -241,13 +248,16 @@ class Process:
                 master_type.append(m)
                 full_master_type.append(full_m)
             else:
-                if self.interactive:
+                t, st = "", ""
+                skipped = memo in self.unmapped_memos or memo in self.untyped_memos
+                if self.interactive and not skipped:
                     t, st = get_missing_type(memo, mapping_a, mapping_b)
+                if t or st:
+                    self._answered = True
                     new_row = pd.DataFrame([[memo, t, st]], columns=[MEMO_MAPPED, "Type", "SubType"])
                     self.map_main = pd.concat([self.map_main, new_row], ignore_index=True)
                 else:
                     # left empty and reported; never added to the mapping
-                    t, st = "", ""
                     if isinstance(memo, str):
                         self.untyped_memos.add(memo)
                 type.append(t)
