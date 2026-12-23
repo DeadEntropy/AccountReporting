@@ -158,6 +158,11 @@ def test_account_tooltips_name_the_accounts_of_each_type():
     assert auto == "No account with a balance"
 
 
+def test_account_tooltips_show_account_names_as_they_are():
+    accounts = pd.DataFrame([("saving", "*Joint* [my_pot]", 0.0, 5.0)], columns=["AccountType", "Account", "Dec-25", "Dec-26"])
+    assert tabs.account_tooltips(accounts, ["saving"])[0]["AccountType"]["value"] == r"- \*Joint\* \[my\_pot\]: $5"
+
+
 def test_account_tooltips_get_the_small_balances(dashboard, monkeypatch):
     """The tables count an account under 100 as 0; its tooltip must still show the real balance."""
     _, callbacks = dashboard

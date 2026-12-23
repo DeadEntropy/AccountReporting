@@ -106,6 +106,7 @@ def account_tooltips(accounts, account_types):
     start, end = accounts.columns[2:]
     held = accounts[(accounts[start].abs() >= 1) | (accounts[end].abs() >= 1)]
     held = held.sort_values(end, key=abs, ascending=False)
+    held = held.assign(Account=held.Account.str.replace(r"([\\`*_{}\[\]<>#|~])", r"\\\1", regex=True))  # shown as Markdown
     lines = {kind: "\n".join(f"- {row.iloc[1]}: {format_money(row.iloc[3])}" for _, row in rows.iterrows())
              for kind, rows in held.groupby(ACCOUNT_TYPE)}
     return [{ACCOUNT_TYPE: {"value": lines.get(kind, "No account with a balance"), "type": "markdown"}} for kind in account_types]
