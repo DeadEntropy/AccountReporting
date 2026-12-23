@@ -136,6 +136,9 @@ class TestFigureManager:
         assert math.isclose(fm.get_saving_ratio(2023, include_bonus=True), 1040 / 1500)
         assert math.isclose(fm.get_saving_ratio(2023, until=datetime(2023, 6, 30)), 0.84)
         assert math.isclose(fm.get_saving_ratio(2023, month=3), 0.84)
+        dates = [datetime(2023, 3, 1), datetime(2023, 9, 30)]
+        assert math.isclose(fm.get_saving_ratio(date_range=dates), 0.54)
+        assert math.isclose(fm.get_saving_ratio(date_range=dates, until=datetime(2023, 6, 30)), 0.84)
 
     def test_the_history_and_the_change_add_up_to_the_saving_rate(self, config):
         fm = _build_figure_manager(

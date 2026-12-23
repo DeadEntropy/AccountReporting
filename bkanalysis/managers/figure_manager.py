@@ -556,10 +556,10 @@ class FigureManager:
             year = datetime.now().year
         start = pd.Timestamp(year, month or 1, 1)
         end = start + (pd.offsets.YearEnd() if month is None else pd.offsets.MonthEnd())
-        if until is not None:
-            end = min(end, pd.Timestamp(until))
         if date_range is not None:
             start, end = date_range
+        if until is not None:
+            end = min(end, pd.Timestamp(until))
         flows = self.transformation_manager.get_flow_values(start, end)
         df_income = flows[flows.FullMasterType.isin(["Income"])]
 

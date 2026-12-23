@@ -57,4 +57,4 @@ def resolve_period(selected, snapshot):
     start, end = (pd.Timestamp(day) for day in selected)
     if start == pd.Timestamp(start.year, 1, 1) and end == pd.Timestamp(start.year, 12, 31):
         return calendar_year(start.year, snapshot.last_date)
-    return date_range(start, max(start, min(end, last)))
+    return date_range(min(start, last), min(end, last))  # not after the data: its last day at least

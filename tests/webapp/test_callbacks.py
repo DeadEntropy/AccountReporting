@@ -115,6 +115,7 @@ class TestResolvePeriod(unittest.TestCase):
     def test_custom_dates(self):
         self.assertEqual(self.dates(["2020-03-15", "2021-02-10"]), ("2020-03-15", "2021-02-10", None))
         self.assertEqual(self.dates(["2026-10-01", "2026-12-31"]), ("2026-10-01", "2026-12-20", None))  # stops with the data
+        self.assertEqual(self.dates(["2026-12-24", "2026-12-31"]), ("2026-12-20", "2026-12-20", None))  # after it: its last day
         self.assertEqual(self.dates(["2025-01-01", "2025-12-31"]), ("2025-01-01", "2025-12-31", 2025))
 
     def test_compared_with_the_same_dates_whole_years_earlier(self):

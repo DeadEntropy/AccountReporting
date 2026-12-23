@@ -2,12 +2,13 @@
 
 import configparser
 
+import pandas as pd
 import pytest
 
 from bkanalysis.managers import DataManager, MarketManager, TransformationManager
 from bkanalysis.salary import Salary, SalaryLegacy
 from bkwebapp import salary_settings
-from bkwebapp.period import calendar_year
+from bkwebapp.period import calendar_year, date_range
 from bkwebapp.salary_settings import SalarySettings, build_salary
 from tests.webapp.test_app_smoke import BASE_SALARY, PAYROLL, YEAR, _prices, _transactions
 
@@ -83,6 +84,15 @@ def test_build_salary_groups_the_configured_payrolls(transformation_manager):
     # the synthetic payroll pays 70% of the base salary every month
     assert salary.total_received_salaries["ACME"] == pytest.approx(12 * 0.7 * BASE_SALARY)
     assert salary.total_received_salaries[Salary.OTHER_PAYROLLS] == pytest.approx(0.0)
+
+
+def test_build_salary_of_a_range_counts_the_payrolls_between_its_dates(transformation_manager):
+    """Paid on the 15th: 10 of them from 10-Mar to 20-Dec, and those of both years when the range crosses New Year."""
+    settings = SalarySettings(employers={"ACME": {"base_salary": BASE_SALARY, "payrolls": [PAYROLL]}})
+    for start, end, payrolls in ((f"{YEAR - 1}-03-10", f"{YEAR - 1}-12-20", 10), (f"{YEAR - 1}-11-16", f"{YEAR}-02-20", 3)):
+        salary = build_salary(settings, transformation_manager, date_range(pd.Timestamp(start), pd.Timestamp(end)))
+        assert salary.actual_salaries["ACME"] == pytest.approx(payrolls * BASE_SALARY * 0.7)
+        assert salary.outstanding_salary == salary.total_received_salary_from_previous_year == 0
 
 
 def test_build_salary_without_employers_counts_everything_as_other(transformation_manager):

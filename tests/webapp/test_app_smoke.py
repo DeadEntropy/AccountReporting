@@ -141,7 +141,7 @@ def test_period_selection(dashboard):
         assert update(CUSTOM, *unchanged)[0] is no_update
 
 
-@pytest.mark.parametrize("selected", ["2Y", ALL_HISTORY, [f"{YEAR - 1}-03-10", f"{YEAR}-05-20"], [f"{YEAR - 1}-03-10", f"{YEAR - 1}-03-20"]])
+@pytest.mark.parametrize("selected", ["2Y", [f"{YEAR}-12-30", f"{YEAR}-12-31"], ALL_HISTORY, [f"{YEAR - 1}-03-10", f"{YEAR}-05-20"], [f"{YEAR - 1}-03-10", f"{YEAR - 1}-03-20"]])
 def test_the_cards_of_a_range_add_up_to_the_wealth_change(dashboard, monkeypatch, selected):
     _, callbacks = dashboard
     seen = {}
