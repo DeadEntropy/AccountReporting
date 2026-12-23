@@ -198,7 +198,9 @@ def register_callbacks(app, source: DataSource, salary_settings: SalarySettings)
             include_capital_gain="include_capital_gain" in (include_capital_gain or []),
         )
         names = [tabs.friendly_name(name) for name in fig.data[0].x]
-        fig.update_traces(x=names, text=names)
+        # as tick labels: two employers can share a display name, and equal positions would overlap
+        fig.update_xaxes(tickvals=list(fig.data[0].x), ticktext=names)
+        fig.update_traces(text=names)
         fig.update_layout(title=f"Income and spending, {period_label(selected_year, snapshot.last_date)}")
         return fig
 

@@ -188,6 +188,16 @@ class TestFigureManager:
         assert sorted(zip(unmatched.Date.dt.month, unmatched.Value)) == [(5, -300.0), (5, 300.0), (6, 300.0)]
         assert len(fm.transformation_manager.get_unmatched_transfers(datetime(2022, 1, 1), datetime(2022, 12, 31))) == 0
 
+    def test_unmatched_transfers_keeps_same_day_transfers_apart_but_not_a_purchase_and_its_cash(self, config):
+        transfer = ("Transfer", "Transfer", "Intra-Account Transfers")
+        amounts = [("2023-03-01", -1000.0), ("2023-03-01", -2000.0), ("2023-03-03", 995.0), ("2023-03-04", 1990.0)]
+        amounts += [("2023-06-01", -5000.0), ("2023-06-01", 4800.0)]
+        fm = _build_figure_manager(config, [(date, value, "USD", *transfer) for date, value in amounts])
+        df = fm.transformation_manager.data_manager.transactions
+        df["Type"], df["FacingAccount"] = "IAT", None
+        unmatched = fm.transformation_manager.get_unmatched_transfers(datetime(2023, 1, 1), datetime(2023, 12, 31))
+        assert list(zip(unmatched.Date.dt.month, unmatched.Value)) == [(6, -200.0)]
+
     def test_unmapped_rows_count_as_spending_in_the_history_and_the_rate(self, config):
         fm = _build_figure_manager(
             config,
