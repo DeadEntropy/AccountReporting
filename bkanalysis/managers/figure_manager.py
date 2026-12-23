@@ -396,9 +396,8 @@ class FigureManager:
                 date_range=date_range, account=account
             )["CapitalGain"].sum()
 
-        # the incomes then the spending, each from the largest
-        incomes, spending = categorised_flows[categorised_flows >= 0], categorised_flows[categorised_flows < 0]
-        categorised_flows = pd.concat([incomes.sort_values(ascending=False), spending.sort_values()]).astype(float)
+        # a plateau: the incomes from the largest, then the spending from the smallest
+        categorised_flows = categorised_flows.astype(float).sort_values(ascending=False)
         # not "savings": this sums every flow (tax, dividends, one-offs), the saving rate only salary and spending
         total_label = "Wealth change" if include_capital_gain else "Wealth change excl. market"
         total = categorised_flows.sum()
@@ -413,7 +412,8 @@ class FigureManager:
                 y=[*categorised_flows.index, total_label],
                 x=[*categorised_flows, total],
                 text=amounts,
-                textposition="none",
+                textposition="outside",
+                cliponaxis=False,
                 increasing_marker_color="#257de0",
                 decreasing_marker_color="#f47230",
                 totals_marker_color="#00b894",
@@ -423,20 +423,18 @@ class FigureManager:
         )
 
         title = f"Income/Spending Summary {date_range[1].year}" if date_range is not None else "Income/Spending Summary"
-        # read as a table: the label, its amount in a column, then the bar, on rows shaded in turn
-        for i, amount in enumerate(amounts):
-            last = i == len(amounts) - 1
-            fig.add_annotation(
-                xref="paper", x=0, xanchor="right", xshift=-8, y=i, showarrow=False, text=f"<b>{amount}</b>" if last else amount
-            )
+        # rows shaded in turn, from the label to the bar
+        for i in range(len(amounts)):
             fig.add_shape(
                 type="rect", xref="paper", x0=-1, x1=1, y0=i - 0.5, y1=i + 0.5, layer="below",
                 fillcolor="#d9e4f1" if i % 2 == 0 else "#ffffff", line={"color": "#b8c4d2", "width": 1},
             )
         fig.add_hline(y=len(amounts) - 1.5, line_color="#999999", line_width=1)
+        steps = categorised_flows.cumsum()
+        room = (max(steps.max(), 0) - min(steps.min(), 0)) * 0.15  # for the amounts beside the bars
+        fig.update_xaxes(range=[min(0, steps.min() - room), max(0, steps.max()) + room])
         fig.update_xaxes(showgrid=False, showticklabels=False, zeroline=True, zerolinecolor="#cccccc")
-        fig.update_yaxes(range=[len(amounts) - 0.5, -0.5], showgrid=False, ticklabelstandoff=85, tickfont_size=13)
-        fig.update_annotations(font_size=13)
+        fig.update_yaxes(range=[len(amounts) - 0.5, -0.5], showgrid=False, ticklabelstandoff=8, tickfont_size=13)
         fig.update_layout(showlegend=False, margin=dict(t=50, l=10, r=10, b=10), height=60 + 28 * len(amounts), title=title)
         fig.update_layout(plot_bgcolor="rgba(0,0,0,0)")
 

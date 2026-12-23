@@ -98,9 +98,9 @@ class TestFigureManager:
         ]
         dates = [datetime(2023, 1, 1), datetime(2023, 12, 31)]
         bars = _build_figure_manager(config, rows).get_figure_waterfall(dates, include_capital_gain=False).data[0]
-        assert list(bars.y) == ["Salary", "Others", "Rent", "Food", "Wealth change excl. market"]
-        assert list(bars.x) == [9000.0, 100.0, -4000.0, -2500.0, 2600.0]
-        assert bars.text[2] == "−$4,000" and bars.measure[-1] == "total"
+        assert list(bars.y) == ["Salary", "Others", "Food", "Rent", "Wealth change excl. market"]
+        assert list(bars.x) == [9000.0, 100.0, -2500.0, -4000.0, 2600.0]
+        assert bars.text[3] == "−$4,000" and bars.measure[-1] == "total"
 
     def test_get_saving_ratio_without_income_returns_nan(self, config):
         """A period with no income must return NaN instead of dividing by zero."""
