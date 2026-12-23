@@ -379,6 +379,7 @@ class TransformationManager:
             )
             df.columns = ["AccountType"] + [f"{d.date():%b-%y}" for d in df.columns[1:]]
         else:
+            df = df.rename_axis("Account").reset_index()
             df.columns = ["Account"] + [f"{d.date():%b-%y}" for d in df.columns[1:]]
 
         return df

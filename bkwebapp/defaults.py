@@ -13,6 +13,21 @@ THRESHOLD = 1000
 # the levels of the category dropdown, in its order: {prefix of the category: heading}
 CATEGORY_LEVELS = {"MasterType": "Groups", "Type": "Categories", "SubType": "Sub-categories"}
 
+# How to show the FullTypes of the mappings (the others are shown as they are)
+CATEGORY_NAMES = {
+    "ATM": "Cash withdrawals",
+    "Capital Gain": "Dividends & realised gains",
+    "Cloth & Decoration": "Shopping",
+    "Equity Purchase": "Share purchases",
+    "Exceptional Income": "One-off income",
+    "Flat Capital": "Mortgage principal",
+    "House Improvement Costs": "House works",
+    "Others": "Everything else",
+    "Rent/Mortgage": "Rent & mortgage interest",
+    "Tax": "Tax & refunds",
+    "Work Bill": "Work expenses",
+}
+
 # How to show the account types of the config
 ACCOUNT_TYPE_NAMES = {
     "flat": "Property",

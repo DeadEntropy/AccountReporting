@@ -128,6 +128,10 @@ def register_callbacks(app, source: DataSource, salary_settings: SalarySettings)
 
         df_cash_account_type = transformation_manager.get_price_comparison_on_dates(value_dates[0], value_dates[1], True)
 
+        df_accounts = transformation_manager.get_price_comparison_on_dates(value_dates[0], value_dates[1], False)
+        account_types = snapshot.transformation_manager.data_manager.map_account_type
+        df_accounts.insert(0, tabs.ACCOUNT_TYPE, [account_types.loc[account] for account in df_accounts.Account])
+
         total_value_start = df_cash_account_type[f"{value_dates[0].date():%b-%y}"].sum()
         total_value_end = df_cash_account_type[f"{value_dates[1].date():%b-%y}"].sum()
         df_total_flow = transformation_manager.get_flow_values(flow_range[0], flow_range[1], None, how=HOW, include_iat=False)
@@ -182,6 +186,7 @@ def register_callbacks(app, source: DataSource, salary_settings: SalarySettings)
             saving_rate_with_bonus,
             f"{compared_with}: {tabs.format_rate(previous_rate)}, {tabs.format_rate(previous_with_bonus)} with bonus",
             unmatched_transfers,
+            df_accounts,
         )
 
     @app.callback(
@@ -192,13 +197,14 @@ def register_callbacks(app, source: DataSource, salary_settings: SalarySettings)
     def update_waterfall(include_capital_gain, selected_year):
         """The income/spending chart of the 'Wealth' tab, with or without the market gains."""
         snapshot = source.current
+        salary = prepare_salary(snapshot, salary_settings, selected_year)
         fig = snapshot.figure_manager.get_figure_waterfall(
             get_flow_range(selected_year),
-            salary_override=prepare_salary(snapshot, salary_settings, selected_year),
+            salary_override=salary,
             include_capital_gain="include_capital_gain" in (include_capital_gain or []),
         )
-        names = [tabs.friendly_name(name) for name in fig.data[0].x]
-        fig.update_traces(x=names, text=names)
+        payrolls = set(salary.payrolls)
+        fig.update_traces(y=[("Salary: " if name in payrolls else "") + tabs.friendly_name(name) for name in fig.data[0].y])
         fig.update_layout(title=f"Income and spending, {period_label(selected_year, snapshot.last_date)}")
         return fig
 
@@ -255,9 +261,10 @@ def register_callbacks(app, source: DataSource, salary_settings: SalarySettings)
         category_spend = df_category_all.iloc[:, 1].sum()
         df_category_brkdn = df_category_all.head(10)
         fig_category_brkdn = figure_manager.get_figure_bar(category_dict, label, None, flow_range, how=HOW)
-        fig_category_brkdn.update_layout(legend_title_text="Payee", yaxis_title="Amount")
+        category_name = tabs.friendly_name(category_value)
+        fig_category_brkdn.update_layout(title=f"{category_name} by month", legend_title_text="Payee", yaxis_title="Amount")
 
-        return tabs.get_tab_2(total_spend, category_spend, category_value, fig_category_brkdn, fig_spend_brkdn, df_category_brkdn)
+        return tabs.get_tab_2(total_spend, category_spend, category_name, fig_category_brkdn, fig_spend_brkdn, df_category_brkdn)
 
     @app.callback(
         Output("tab3", "children"),

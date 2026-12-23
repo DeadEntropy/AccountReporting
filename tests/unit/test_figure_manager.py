@@ -89,6 +89,19 @@ class TestFigureManager:
 
         assert isinstance(fig, go.Figure)
 
+    def test_waterfall_goes_from_the_incomes_to_the_total(self, config):
+        rows = [
+            ("2023-03-10", 9000.0, "USD", "Salary", "Pay", "Income"),
+            ("2023-03-11", -2500.0, "USD", "Food", "Grocery", "Living Costs"),
+            ("2023-03-12", -4000.0, "USD", "Rent", "Rent", "Living Costs"),
+            ("2023-03-13", 100.0, "USD", "Gifts", "Gifts", "Recreation"),  # small: in Others
+        ]
+        dates = [datetime(2023, 1, 1), datetime(2023, 12, 31)]
+        bars = _build_figure_manager(config, rows).get_figure_waterfall(dates, include_capital_gain=False).data[0]
+        assert list(bars.y) == ["Salary", "Others", "Rent", "Food", "Wealth change excl. market"]
+        assert list(bars.x) == [9000.0, 100.0, -4000.0, -2500.0, 2600.0]
+        assert bars.text[2] == "−$4,000" and bars.measure[-1] == "total"
+
     def test_get_saving_ratio_without_income_returns_nan(self, config):
         """A period with no income must return NaN instead of dividing by zero."""
         rows = [("2023-03-01", -100.0, "USD", "Food", "Grocery", "Living Costs")]

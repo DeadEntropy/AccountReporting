@@ -396,35 +396,38 @@ class FigureManager:
                 date_range=date_range, account=account
             )["CapitalGain"].sum()
 
-        categorised_flows = categorised_flows.sort_values(ascending=False)
+        # the incomes then the spending, each from the largest
+        incomes, spending = categorised_flows[categorised_flows >= 0], categorised_flows[categorised_flows < 0]
+        categorised_flows = pd.concat([incomes.sort_values(ascending=False), spending.sort_values()]).astype(float)
         # not "savings": this sums every flow (tax, dividends, one-offs), the saving rate only salary and spending
         total_label = "Wealth change" if include_capital_gain else "Wealth change excl. market"
+        total = categorised_flows.sum()
 
-        # The "total" measure below is drawn by Plotly as the running sum of the preceding
-        # "relative" bars, regardless of the y value supplied for it; that supplied value still
-        # drives the hover text, so it must be the (positive) total, not its negation.
-        incremental_values = [
-            f"{x / 1000:,.0f}K" if abs(x) > 1000 else f"{x:,.0f}"
-            for x in list(categorised_flows.values) + [categorised_flows.values.sum()]
-        ]
-
+        # The "total" measure is drawn by Plotly as the running sum of the preceding "relative" bars, whatever the value
+        # supplied for it.
         fig = go.Figure(
             go.Waterfall(
-                name="20",
-                orientation="v",
-                measure=["relative" for b in categorised_flows] + ["total"],
-                x=list(categorised_flows.index) + [total_label],
+                orientation="h",
+                measure=["relative"] * len(categorised_flows) + ["total"],
+                y=[*categorised_flows.index, total_label],
+                x=[*categorised_flows, total],
+                text=[f"{'−' if x < 0 else '+'}${abs(x):,.0f}" for x in [*categorised_flows, total]],
                 textposition="outside",
-                text=list(categorised_flows.index) + [total_label],
-                y=list(categorised_flows.values) + [categorised_flows.values.sum()],
-                connector={"line": {"color": "rgb(63, 63, 63)"}},
-                customdata=incremental_values,
-                hovertemplate="Category: %{x}<br>Value: %{customdata}<extra></extra>",
+                cliponaxis=False,
+                increasing_marker_color="#257de0",
+                decreasing_marker_color="#f47230",
+                totals_marker_color="#00b894",
+                connector_line={"color": "#999999", "width": 1},
+                hovertemplate="%{y}: %{text}<extra></extra>",
             )
         )
 
         title = f"Income/Spending Summary {date_range[1].year}" if date_range is not None else "Income/Spending Summary"
-        fig.update_layout(showlegend=False, margin=dict(t=50), title=title)
+        running = [0.0, *categorised_flows.cumsum()]
+        room = (max(running) - min(running)) * 0.15  # for the amounts beside the bars
+        fig.update_xaxes(range=[min(running) - (room if min(running) < 0 else 0), max(running) + room], tickprefix="$")
+        fig.update_yaxes(autorange="reversed")
+        fig.update_layout(showlegend=False, margin=dict(t=50, l=10, r=10, b=30), height=110 + 28 * (len(categorised_flows) + 1), title=title)
 
         return fig
 
