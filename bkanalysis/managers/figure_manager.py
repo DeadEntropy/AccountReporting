@@ -464,6 +464,9 @@ class FigureManager:
 
         return fig
 
+    # the rows of get_capital_gain_brkdn's table that aren't an asset
+    CAPITAL_SUMMARY_ROWS = ("Other assets", "All investments", "Cash, property & loans", "Total")
+
     def get_capital_gain_brkdn(self, date_range, target_coverage: float = 0.95, asset_to_plot: str = None):
         """Get a Breakdown of the Capital Gain: the table (the assets within target_coverage, the other assets, the
         investments' subtotal, the cash, property & loans, then the total) and the plot of `asset_to_plot` (an

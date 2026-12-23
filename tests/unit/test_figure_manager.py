@@ -167,6 +167,27 @@ class TestFigureManager:
         points = dict(zip(bars.customdata, bars.x))
         assert math.isclose(points["<b>Food</b>"], -1.2) and math.isclose(points["Other"], -1.2)
 
+    def test_unmatched_transfers_are_those_that_make_the_imbalance(self, config):
+        transfer = ("Transfer", "Transfer", "Intra-Account Transfers")
+        fm = _build_figure_manager(
+            config,
+            [
+                ("2023-03-01", -500.0, "USD", *transfer),  # paired by the build
+                ("2023-03-02", 500.0, "USD", *transfer),
+                ("2023-04-01", -1000.0, "USD", *transfer),  # offset 5 days later, less a fee
+                ("2023-04-06", 995.0, "USD", *transfer),
+                ("2023-05-01", -300.0, "USD", *transfer),  # too far from its offset
+                ("2023-05-20", 300.0, "USD", *transfer),
+                ("2023-06-01", 200.0, "GBP", *transfer),  # at 1.5: 300 USD
+                ("2023-07-01", -50.0, "USD", *transfer),  # below the threshold
+            ],
+        )
+        df = fm.transformation_manager.data_manager.transactions
+        df["Type"], df["FacingAccount"] = "IAT", [*["Account2"] * 2, *[None] * 6]
+        unmatched = fm.transformation_manager.get_unmatched_transfers(datetime(2023, 1, 1), datetime(2023, 12, 31))
+        assert sorted(zip(unmatched.Date.dt.month, unmatched.Value)) == [(5, -300.0), (5, 300.0), (6, 300.0)]
+        assert len(fm.transformation_manager.get_unmatched_transfers(datetime(2022, 1, 1), datetime(2022, 12, 31))) == 0
+
     def test_unmapped_rows_count_as_spending_in_the_history_and_the_rate(self, config):
         fm = _build_figure_manager(
             config,

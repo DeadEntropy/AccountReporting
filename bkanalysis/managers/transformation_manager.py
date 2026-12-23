@@ -316,6 +316,34 @@ class TransformationManager:
 
         return value.sum(), by_memo
 
+    def get_unmatched_transfers(self, date_start, date_end, tolerance: float = 0.01, threshold: float = 100.0):
+        """What makes up get_iat_imbalance: the intra-account transfers without their other leg, largest first, as a
+        DataFrame (Date, Account, MemoMapped, Value in the reference currency).
+
+        The legs map_iat paired (exact amounts, FacingAccount set) are left out, then those that offset each other
+        within `tolerance` (rounding, fees) less than 7 days apart. A purchase and its cash leg are one row: their
+        difference (execution against closing price)."""
+        df = self.data_manager.transactions
+        paired = df["FacingAccount"].notna() & (df["FacingAccount"] != "")
+        df = df[(df["Type"] == "IAT") & (df["Date"] >= date_start) & (df["Date"] <= date_end) & ~paired]
+        df = df.assign(AssetMapped=df["Asset"].map(self.market_manager.asset_map), Date=pd.to_datetime(df["Date"]))
+        df = df.merge(self.market_manager.prices["AssetPriceInRefCurrency"].reset_index(), on=["AssetMapped", "Date"])
+        df["Value"] = df["Quantity"].astype(float) * df["AssetPriceInRefCurrency"].astype(float)
+        df = df.groupby(["Date", "Account", "MemoMapped"], observed=True)["Value"].sum().reset_index()
+
+        waiting, matched = [], set()
+        for row in df.itertuples():
+            for other in waiting:
+                close = abs(row.Value + other.Value) <= max(1.0, tolerance * abs(row.Value))
+                if close and (row.Date - other.Date).days < 7:
+                    matched |= {row.Index, other.Index}
+                    waiting.remove(other)
+                    break
+            else:
+                waiting.append(row)
+        df = df[~df.index.isin(matched) & (df["Value"].abs() > threshold)]
+        return df.sort_values("Value", key=abs, ascending=False).reset_index(drop=True)
+
     def __get_price_on_date(self, date: str, threshold: float = 100) -> pd.DataFrame:
         date = pd.Timestamp(date)
         q_t = self._df_grouped_transactions.reset_index()

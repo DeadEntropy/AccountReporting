@@ -11,6 +11,7 @@ from bkwebapp import defaults
 from bkwebapp import tabs
 from bkwebapp.data_source import DataSource, Snapshot
 from bkwebapp.layouts import data_status
+from bkwebapp.layouts.tabs_container import category_options
 from bkwebapp.salary_settings import SalarySettings, build_salary
 
 
@@ -116,13 +117,12 @@ def register_callbacks(app, source: DataSource, salary_settings: SalarySettings)
 
     @app.callback(
         Output("tab1", "children"),
-        [Input("year-dropdown", "value"), Input("capital-gain-checkbox", "value")],
+        Input("year-dropdown", "value"),
     )
-    def update_tab_1(selected_year, include_capital_gain):
-        """Callback to update the 'Wealth Breakdown' tab."""
+    def update_tab_1(selected_year):
+        """Callback to update the 'Wealth' tab."""
         snapshot = source.current
         transformation_manager, figure_manager = snapshot.transformation_manager, snapshot.figure_manager
-        include_capital_gain = "include_capital_gain" in include_capital_gain  # Convert the list to a boolean
         value_dates = get_value_dates(selected_year)
         flow_range = get_flow_range(selected_year)
 
@@ -149,9 +149,9 @@ def register_callbacks(app, source: DataSource, salary_settings: SalarySettings)
         # residual is precisely the amount by which the cards above cannot reconcile to each other.
         iat_imbalance, _ = transformation_manager.get_iat_imbalance(flow_range[0], flow_range[1])
 
-        fig_spend_waterfall = figure_manager.get_figure_waterfall(flow_range, salary_override=salary, include_capital_gain=include_capital_gain)
+        unmatched_transfers = transformation_manager.get_unmatched_transfers(flow_range[0], flow_range[1])
+
         period = period_label(selected_year, snapshot.last_date)
-        fig_spend_waterfall.update_layout(title=f"Income/Spending Summary {period}")
 
         # the closing column holds the latest prices while the year is in progress: name it by their date
         prices_last_date = snapshot.prices_last_date
@@ -174,7 +174,6 @@ def register_callbacks(app, source: DataSource, salary_settings: SalarySettings)
             salary,
             total_spend,
             capital_pnl,
-            fig_spend_waterfall,
             fig_wealth,
             iat_imbalance,
             other_income,
@@ -182,7 +181,26 @@ def register_callbacks(app, source: DataSource, salary_settings: SalarySettings)
             saving_rate,
             saving_rate_with_bonus,
             f"{compared_with}: {tabs.format_rate(previous_rate)}, {tabs.format_rate(previous_with_bonus)} with bonus",
+            unmatched_transfers,
         )
+
+    @app.callback(
+        Output("waterfall_fig", "figure"),
+        Input("capital-gain-checkbox", "value"),
+        State("year-dropdown", "value"),  # a new year rebuilds the tab, checkbox included, which calls this
+    )
+    def update_waterfall(include_capital_gain, selected_year):
+        """The income/spending chart of the 'Wealth' tab, with or without the market gains."""
+        snapshot = source.current
+        fig = snapshot.figure_manager.get_figure_waterfall(
+            get_flow_range(selected_year),
+            salary_override=prepare_salary(snapshot, salary_settings, selected_year),
+            include_capital_gain="include_capital_gain" in (include_capital_gain or []),
+        )
+        names = [tabs.friendly_name(name) for name in fig.data[0].x]
+        fig.update_traces(x=names, text=names)
+        fig.update_layout(title=f"Income and spending, {period_label(selected_year, snapshot.last_date)}")
+        return fig
 
     @app.callback(
         [Output("category-dropdown", "options"), Output("category-dropdown", "value")],
@@ -196,14 +214,14 @@ def register_callbacks(app, source: DataSource, salary_settings: SalarySettings)
         year to year. Options built once for the default year would let the user pick a category
         with no data in the selected year (tab 2 renders empty) and hide ones that do have data."""
         categories = prepare_categories(source.current, selected_year)
-        return [{"label": category, "value": category} for category in categories], reconcile_category(categories, current_category)
+        return category_options(categories), reconcile_category(categories, current_category)
 
     @app.callback(
         Output("tab2", "children"),
         [Input("year-dropdown", "value"), Input("category-dropdown", "value")],
     )
     def update_tab_2(selected_year, category):
-        """Callback to update the 'Spending Detail' tab."""
+        """Callback to update the 'Spending' tab."""
         snapshot = source.current
         transformation_manager, figure_manager = snapshot.transformation_manager, snapshot.figure_manager
         flow_range = get_flow_range(selected_year)
@@ -237,6 +255,7 @@ def register_callbacks(app, source: DataSource, salary_settings: SalarySettings)
         category_spend = df_category_all.iloc[:, 1].sum()
         df_category_brkdn = df_category_all.head(10)
         fig_category_brkdn = figure_manager.get_figure_bar(category_dict, label, None, flow_range, how=HOW)
+        fig_category_brkdn.update_layout(legend_title_text="Payee", yaxis_title="Amount")
 
         return tabs.get_tab_2(total_spend, category_spend, category_value, fig_category_brkdn, fig_spend_brkdn, df_category_brkdn)
 
@@ -245,7 +264,7 @@ def register_callbacks(app, source: DataSource, salary_settings: SalarySettings)
         [Input("year-dropdown", "value")],
     )
     def update_tab_3(selected_year):
-        """Callback to update the 'Capital Gain Breakdown' tab"""
+        """Callback to update the 'Investments' tab"""
         flow_range = get_flow_range(selected_year)
 
         df_capital, fig_capital_default = source.current.figure_manager.get_capital_gain_brkdn(date_range=flow_range)
@@ -253,14 +272,14 @@ def register_callbacks(app, source: DataSource, salary_settings: SalarySettings)
         return tabs.get_tab_3(df_capital.reset_index(), fig_capital_default)
 
     @app.callback(
-        Output("capital_fig", "figure"),
+        [Output("capital_fig", "figure"), Output("capital_tbl", "style_data_conditional")],
         Input("capital_tbl", "active_cell"),  # fires on click
         State("capital_tbl", "derived_virtual_indices"),
         State("capital_tbl", "data"),
         State("year-dropdown", "value"),
     )
     def update_capital(active_cell, derived_virtual_indices, table_rows, selected_year):
-        """Callback to re-plot the 'Capital Gain Breakdown' chart for the clicked asset."""
+        """Callback to plot the clicked asset of the 'Investments' tab, and mark its row."""
         if not active_cell:
             # no click yet -> do not change graph
             raise exceptions.PreventUpdate
@@ -272,8 +291,11 @@ def register_callbacks(app, source: DataSource, salary_settings: SalarySettings)
         row_idx = resolve_row_index(active_cell["row"], derived_virtual_indices)
         asset = clicked_asset(table_rows, row_idx)
 
+        if asset in FigureManager.CAPITAL_SUMMARY_ROWS:
+            raise exceptions.PreventUpdate
+
         fig = source.current.figure_manager.get_capital_gain_brkdn(date_range=flow_range, asset_to_plot=asset)[1]
-        return fig
+        return fig, tabs.capital_row_styles(asset)
 
     @app.callback(
         Output("tab4", "children"),
@@ -316,6 +338,7 @@ def register_callbacks(app, source: DataSource, salary_settings: SalarySettings)
     return {
         "update_data_status": update_data_status,
         "update_tab_1": update_tab_1,
+        "update_waterfall": update_waterfall,
         "update_tab_2": update_tab_2,
         "update_tab_3": update_tab_3,
         "update_tab_4": update_tab_4,

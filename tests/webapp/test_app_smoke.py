@@ -97,19 +97,23 @@ def test_layout_has_every_callback_input(dashboard):
                 collect(child)
 
     collect(app.layout())  # a function: built on each page load, from the current data
-    assert {"year-dropdown", "capital-gain-checkbox", "category-dropdown", "tab1", "tab2", "tab3", "tab4",
+    assert {"year-dropdown", "category-dropdown", "tab1", "tab2", "tab3", "tab4",
             "data-version", "data-check", "data-status"} <= layout_ids
 
 
 @pytest.mark.parametrize("year", [YEAR - 1, YEAR])
 def test_every_callback_renders(dashboard, year):
     _, callbacks = dashboard
-    for include_capital_gain in ([], ["include_capital_gain"]):
-        assert callbacks["update_tab_1"](year, include_capital_gain) is not None
+    assert callbacks["update_tab_1"](year) is not None
+    closing = [callbacks["update_waterfall"](value, year).data[0].x[-1] for value in (None, [], ["include_capital_gain"])]
+    assert closing == ["Wealth change excl. market"] * 2 + ["Wealth change"]
     options, category = callbacks["update_category_options"](year, defaults.DEFAULT_CATEGORY)
     assert options, "the category dropdown must not be empty"
     for option in options:
-        value = option["value"] if isinstance(option, dict) else option
+        value = option["value"]
+        if option.get("disabled"):  # a heading
+            continue
+        assert ": " not in option["label"]
         assert callbacks["update_tab_2"](year, value) is not None
     assert callbacks["update_tab_3"](year) is not None
     assert callbacks["update_tab_4"](year) is not None
@@ -117,8 +121,11 @@ def test_every_callback_renders(dashboard, year):
     click = {"row": 0, "column": 0, "column_id": "Asset Code"}
     assert callbacks["update_capital"](click, None, [{"AssetMapped": "VTI"}], year) is not None
     assert callbacks["update_capital"](click, None, [{"AssetMapped": "SOLD SINCE"}], year) is not None  # -> largest
-    with pytest.raises(exceptions.PreventUpdate):
-        callbacks["update_capital"](None, None, None, year)
+    _, styles = callbacks["update_capital"](click, None, [{"AssetMapped": "VTI"}], year)
+    assert any(style["if"].get("filter_query") == '{AssetMapped} = "VTI"' for style in styles)
+    for cell, rows in ((None, None), (click, [{"AssetMapped": "Total"}])):  # no click, or not on an asset
+        with pytest.raises(exceptions.PreventUpdate):
+            callbacks["update_capital"](cell, None, rows, year)
 
 
 def test_the_saving_rate_change_only_reads_the_years_offered(dashboard, monkeypatch):
@@ -129,6 +136,22 @@ def test_the_saving_rate_change_only_reads_the_years_offered(dashboard, monkeypa
     callbacks["update_saving_rate_change"]([1900], YEAR - 1)
     assert [args[1] for args in seen] == [[YEAR - 2, YEAR - 1], [YEAR - 2]]
     assert seen[0][3].year == YEAR and seen[1][3] is None  # only a year in progress is cut
+
+
+def test_the_table_rows_that_are_not_assets_are_known(dashboard):
+    """update_capital ignores clicks on them."""
+    app, callbacks = dashboard
+    table = next(c for c in callbacks["update_tab_3"](YEAR)._traverse() if getattr(c, "id", None) == "capital_tbl")
+    assert {row["AssetMapped"] for row in table.data} - {"VTI"} <= set(FigureManager.CAPITAL_SUMMARY_ROWS)
+
+
+def test_labels():
+    assert [tabs.format_money(v) for v in (1234.4, -1234.6, -0.2)] == ["$1,234", "−$1,235", "$0"]
+    assert [tabs.friendly_name(n) for n in ("ACME_CORP", "UBS", "Cloth & Decoration")] == ["Acme Corp", "UBS", "Cloth & Decoration"]
+    unmatched = pd.DataFrame([(pd.Timestamp(2026, 1, 2), "Checking", "TO SAVINGS", -900.0)] * 12, columns=["Date", "Account", "MemoMapped", "Value"])
+    warning = str(tabs.get_iat_warning(-900.0, unmatched))
+    assert "off by −$900" in warning and warning.count("02-Jan-2026, Checking: −$900 (TO SAVINGS)") == 10 and "and 2 smaller" in warning
+    assert tabs.get_iat_warning(100.0, unmatched) is None
 
 
 def test_total_spending_is_the_spending_of_the_saving_rate(dashboard, monkeypatch):
@@ -142,8 +165,8 @@ def test_total_spending_is_the_spending_of_the_saving_rate(dashboard, monkeypatc
         return real(*args)
 
     monkeypatch.setattr(tabs, "get_tab_1", spy)
-    assert callbacks["update_tab_1"](YEAR - 1, []) is not None
-    salary, total_spend, other_income, saving_rate = (seen["args"][i] for i in (3, 4, 9, 11))
+    assert callbacks["update_tab_1"](YEAR - 1) is not None
+    salary, total_spend, other_income, saving_rate = (seen["args"][i] for i in (3, 4, 8, 10))
     assert saving_rate == pytest.approx((salary.actual_salary + total_spend) / salary.actual_salary * 100)
     assert other_income["Tax"] == -300.0 * 12
 
