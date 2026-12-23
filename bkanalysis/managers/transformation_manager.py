@@ -1,6 +1,8 @@
 from datetime import datetime
+from threading import Lock
 
 import pandas as pd
+from cachetools import LRUCache
 
 from bkanalysis.managers.data_manager import DataManager
 from bkanalysis.managers.market_manager import MarketManager
@@ -18,6 +20,8 @@ class TransformationManager:
         "AssetPriceChangeInRefCurrency": "first",
     }
 
+    CACHE_SIZE = 64  # results kept, the least recently used dropped first: enough for several periods of the dashboard
+
     def __init__(self, data_manager: DataManager, market_manager: MarketManager):
         self.data_manager = data_manager
         self.market_manager = market_manager
@@ -26,8 +30,9 @@ class TransformationManager:
 
         # result cache for the expensive transformations; only valid until the
         # underlying data changes, i.e. cleared whenever group_transaction() re-runs.
-        # Not locked: concurrent computes of the same key produce identical values.
-        self._cache = {}
+        # The lock only guards the cache: concurrent computes of the same key produce identical values.
+        self._cache = LRUCache(maxsize=TransformationManager.CACHE_SIZE)
+        self._cache_lock = Lock()
 
         self.index_names = ["Account", "Asset", "Date", "MemoMapped"]
         self.sum_names = ["Quantity"]
@@ -43,9 +48,20 @@ class TransformationManager:
             return value.isoformat()
         return value
 
+    def __cached(self, key, compute):
+        """the cached result of `key`, computed if it isn't there"""
+        with self._cache_lock:
+            result = self._cache.get(key)
+        if result is None:
+            result = compute()
+            with self._cache_lock:
+                self._cache[key] = result
+        return result
+
     def group_transaction(self):
         """group the transaction by ["Account", "AssetMapped", "Date"]"""
-        self._cache.clear()
+        with self._cache_lock:
+            self._cache.clear()
         df_grouped_transactions = self.data_manager.transactions.groupby(["Account", "Asset", "Date"]).agg(
             {
                 k: TransformationManager.__agg_func[k]
@@ -108,9 +124,7 @@ class TransformationManager:
 
         Results are cached until group_transaction() re-runs; a copy is returned so callers can mutate it freely."""
         key = ("values_by_asset", TransformationManager.__key_part(date_range), TransformationManager.__key_part(account))
-        if key not in self._cache:
-            self._cache[key] = self.__compute_values_by_asset(date_range, account)
-        return self._cache[key].copy()
+        return self.__cached(key, lambda: self.__compute_values_by_asset(date_range, account)).copy()
 
     def __compute_values_by_asset(self, date_range: list, account: str | list):
         df_prices = self.__get_values_by_asset_full(account)
@@ -127,9 +141,9 @@ class TransformationManager:
         """full-history asset values for the given account filter; cached separately because the
         merge + cumsum is the expensive step and any date_range is a cheap slice of this frame"""
         key = ("values_by_asset_full", TransformationManager.__key_part(account))
-        if key in self._cache:
-            return self._cache[key]
+        return self.__cached(key, lambda: self.__compute_values_by_asset_full(account))
 
+    def __compute_values_by_asset_full(self, account: str | list):
         assert (
             self._df_grouped_transactions is not None
         ), "Transactions were not grouped. have you called .group_transaction() before calling .get_values_by_asset()?"
@@ -156,7 +170,6 @@ class TransformationManager:
             else:
                 df_prices[col] = [[] for _ in range(len(df_prices))]
 
-        self._cache[key] = df_prices
         return df_prices
 
     @staticmethod
@@ -191,9 +204,7 @@ class TransformationManager:
 
         Results are cached until group_transaction() re-runs; a copy is returned so callers can mutate it freely."""
         key = ("values_timeseries", TransformationManager.__key_part(date_range), TransformationManager.__key_part(account))
-        if key not in self._cache:
-            self._cache[key] = self.__compute_values_timeseries(date_range, account)
-        return self._cache[key].copy()
+        return self.__cached(key, lambda: self.__compute_values_timeseries(date_range, account)).copy()
 
     def __compute_values_timeseries(self, date_range: list, account: str | list) -> pd.DataFrame:
         df_asset = self.get_values_by_asset(date_range, account)
@@ -235,9 +246,9 @@ class TransformationManager:
             include_iat,
             include_full_types,
         )
-        if key not in self._cache:
-            self._cache[key] = self.__compute_flow_values(date_start, date_end, account, how, include_iat, include_full_types)
-        return self._cache[key].copy()
+        return self.__cached(
+            key, lambda: self.__compute_flow_values(date_start, date_end, account, how, include_iat, include_full_types)
+        ).copy()
 
     def __compute_flow_values(
         self,
@@ -359,6 +370,8 @@ class TransformationManager:
         max_date = self.market_manager.prices.index.levels[1].max()
         if date > max_date:
             date = max_date
+        if date < self.market_manager.prices.index.levels[1].min():
+            return pd.DataFrame({"Price": pd.Series(dtype=float)})  # before the data: no account yet
 
         prices = self.market_manager.prices.xs(date, level="Date")
 
@@ -371,7 +384,8 @@ class TransformationManager:
 
     def get_price_comparison_on_dates(self, date1: str, date2: str, by_account_type=True, threshold: float = 100) -> pd.DataFrame:
         """returns a DataFrame comparing the account type on 2 dates. An account counts as 0 on a date where its value
-        is not above threshold."""
+        is not above threshold. The two value columns are named by month (Dec-25), or by day if one isn't a month's end."""
+        label = "%b-%y" if all(pd.Timestamp(d).is_month_end for d in (date1, date2)) else "%d-%b-%y"
         df1 = self.__get_price_on_date(date1, threshold)
         df2 = self.__get_price_on_date(date2, threshold)
         df = pd.concat([df1, df2], axis=1).fillna(0.0)
@@ -384,9 +398,9 @@ class TransformationManager:
                 .sort_values(date1, ascending=False)
                 .reset_index()
             )
-            df.columns = ["AccountType"] + [f"{d.date():%b-%y}" for d in df.columns[1:]]
+            df.columns = ["AccountType"] + [d.strftime(label) for d in df.columns[1:]]
         else:
             df = df.rename_axis("Account").reset_index()
-            df.columns = ["Account"] + [f"{d.date():%b-%y}" for d in df.columns[1:]]
+            df.columns = ["Account"] + [d.strftime(label) for d in df.columns[1:]]
 
         return df

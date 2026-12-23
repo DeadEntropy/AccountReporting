@@ -2,9 +2,15 @@
 # config.ini (see salary_settings.py). Only the choice of class is set here.
 USE_LEGACY_SALARY_CLASS = False
 
-# Year Dropdown: from FIRST_YEAR to the year the page is built in (control_panel.py), which is also its default.
+# Period Dropdown: the presets {key: (label, months)}, all the history and custom dates, then the years from FIRST_YEAR to the year the page is built in (control_panel.py), which is also its default.
 # Built with each page, not at import: a server running over New Year would otherwise leave the default outside.
-FIRST_YEAR = 2016
+FIRST_YEAR = 2014
+PERIOD_PRESETS = {
+    "6M": ("Last 6 months", 6),
+    "1Y": ("Last 12 months", 12),
+    "2Y": ("Last 2 years", 24),
+    "5Y": ("Last 5 years", 60),
+}
 
 # Category Dropdown
 DEFAULT_CATEGORY = "SubType: Grocery"

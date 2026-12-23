@@ -98,14 +98,20 @@ class Snapshot:
     # unique per snapshot, across restarts (a restarted process numbers its first load 1 again): what a page records
     # to know whether the data changed since it was rendered
     token: str = field(default_factory=lambda: uuid.uuid4().hex)
-    salary_cache: dict = field(default_factory=dict)  # per year, filled by the callbacks
-    category_cache: dict = field(default_factory=dict)  # per year, filled by the callbacks
+    salary_cache: dict = field(default_factory=dict)  # per Period, filled by the callbacks
+    category_cache: dict = field(default_factory=dict)  # per Period, filled by the callbacks
 
     @property
     def last_date(self) -> dt.date | None:
         """The last transaction date of the dataset."""
         dates = self.transformation_manager.data_manager.transactions["Date"]
         return dates.max().date() if len(dates) else None
+
+    @property
+    def first_date(self) -> dt.date | None:
+        """The first transaction date of the dataset."""
+        dates = self.transformation_manager.data_manager.transactions["Date"]
+        return dates.min().date() if len(dates) else None
 
     @property
     def prices_last_date(self) -> dt.date | None:

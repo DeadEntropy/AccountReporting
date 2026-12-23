@@ -1,6 +1,6 @@
 # bkwebapp (dashboard)
 
-A personal-finance dashboard built with [Dash](https://dash.plotly.com/). It aggregates bank, brokerage, pension and crypto account data (prepared by `bkanalysis`, in this repo) and presents an interactive year-by-year view of wealth, spending, capital gains and saving rate.
+A personal-finance dashboard built with [Dash](https://dash.plotly.com/). It aggregates bank, brokerage, pension and crypto account data (prepared by `bkanalysis`, in this repo) and presents an interactive view, by year or over any period, of wealth, spending, capital gains and saving rate.
 
 It was the separate repo [AccountReportingWebapp](https://github.com/DeadEntropy/AccountReportingWebapp), merged here with its full history: `git log --follow bkwebapp/<file>` reaches back past the merge, and its tag `v1.0.0` is `webapp-v1.0.0`.
 
@@ -8,12 +8,12 @@ The app is designed to run as a Docker container on a home server and to read **
 
 ## Features
 
-The dashboard is organised in four tabs, driven by a year selector:
+The dashboard is organised in four tabs, driven by a period selector: a year, the last months or years, all the history, or custom dates (`period.py`):
 
 1. **Wealth** — cards for total wealth and its change, the saving rate with and without bonus, received salary, capital gain, total spending, and tax refunds & other; a wealth time series with notable-transaction annotations; a breakdown by account type; and an income/spending waterfall, with or without the market gains. When the transfers between accounts don't net to zero, a warning lists those without their other side.
 2. **Spending** — a sunburst of all spending by category, plus a monthly bar chart and a top-items table for the selected category.
 3. **Investments** — capital gain per asset with start value and yearly return; clicking a row plots the asset's quantity, price and value evolution.
-4. **Saving Rate** — the rate over the last years with the share of the salary each group of spending takes (groups in `defaults.py`), and what explains the change against the years picked, by category and sub-category. Below, the salary (without bonus) and the spending by category, month by month. Saving rate = (salary - spending) / salary, in the reporting currency; tax, dividends, one-off income and share purchases stay out of it. For a year in progress, the explanation (and the hover of the Saving Rate card) uses the same period of the other years; the history shows full past years.
+4. **Saving Rate** — the rate over the last years with the share of the salary each group of spending takes (groups in `defaults.py`), and what explains the change against the years picked, by category and sub-category. Below, the salary (without bonus) and the spending by category, month by month. Saving rate = (salary - spending) / salary, in the reporting currency; tax, dividends, one-off income and share purchases stay out of it. For a year in progress, the explanation (and the hover of the Saving Rate card) uses the same period of the other years; the history shows full past years. The rate is always by year: any other period shows its years, up to its last one; the monthly chart shows the period itself.
 
 ## How it works
 
@@ -29,10 +29,11 @@ yahoo finance / files   ──> bkanalysis MarketManager      ──> data_marke
 - `app.py` — `create_app()` loads the data, builds the layout (a function: rebuilt on each page load, from the data loaded then) and registers the callbacks; `main()` (the `bkwebapp` console script) serves it on `0.0.0.0:$PORT` (default 8050) and starts the data watcher.
 - `data_source.py` — the loaded data (`Snapshot`: the managers and their caches) and its reload when the pipeline writes a new build (see "New data" below).
 - `app_initialisation.py` — reads `config.ini` (at `config/config.ini`, under `BK_DATA_ROOT` when it's set), loads `data_manager.csv`, `data_market.csv` and `data_market_asset_map.csv` from `DATA_PATH` and builds the `DataManager`, `MarketManager`, `TransformationManager` and `FigureManager`.
-- `callbacks.py` — Dash callbacks that update each tab when the year/category selection changes, and the data-status line.
+- `callbacks.py` — Dash callbacks that update each tab when the period/category selection changes, and the data-status line.
+- `period.py` — the period selected: its dates, its label, and the earlier period it is compared with.
 - `tabs.py` — layout of the content of each tab.
 - `layouts/` — title, data-status line, control panel and tab container layout.
-- `defaults.py` — display settings: year range, default category, which salary class to use.
+- `defaults.py` — display settings: first year and presets of the period selector, default category, which salary class to use.
 - `salary_settings.py` — reads the salary settings (which payroll labels belong to which employer) from the `[Salary]` section of `config.ini`; they are personal, so they are never in the code.
 - `config.ini` — the `bkanalysis` configuration (account formats, mappings, market sources) and the dashboard's `[Salary]` section: the data root's, mounted at runtime, never in the image.
 

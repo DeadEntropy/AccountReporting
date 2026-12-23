@@ -14,6 +14,7 @@ from bkwebapp.layouts.control_panel import get_control_panel
 from bkwebapp.layouts.data_status import get_data_status
 from bkwebapp.layouts.tabs_container import get_tabs
 from bkwebapp.layouts.title import TITLE, get_title
+from bkwebapp.period import resolve_period
 from bkwebapp import defaults, salary_settings
 
 # Read at startup rather than hardcoded: a module-level False makes every branch below dead code,
@@ -41,8 +42,8 @@ def create_app(watch: bool = False):
 
     def warm(snapshot):
         # The layout needs the default year's categories: computed with the data, not by the first visitor.
-        # update_category_options in callbacks.py computes the other years when they are picked.
-        prepare_categories(snapshot, datetime.today().year)
+        # update_category_options in callbacks.py computes the other periods when they are picked.
+        prepare_categories(snapshot, resolve_period(datetime.today().year, snapshot))
 
     source = DataSource(load, get_data_path(), warm=warm)
     source.load_initial()
@@ -61,7 +62,7 @@ def create_app(watch: bool = False):
         categories, and records its token (the data-status line compares it with the current one's)."""
         snapshot = source.current
         default_year = datetime.today().year
-        categories = prepare_categories(snapshot, default_year)
+        categories = prepare_categories(snapshot, resolve_period(default_year, snapshot))
         default_category = reconcile_category(categories, defaults.DEFAULT_CATEGORY)
         return dbc.Container(
             [
@@ -74,7 +75,7 @@ def create_app(watch: bool = False):
                     type="circle",
                     overlay_style={"visibility": "visible", "filter": "blur(2px)"},
                     children=[
-                        get_control_panel(default_year),
+                        get_control_panel(default_year, snapshot.first_date),
                         get_tabs(categories, default_category),
                     ],
                 ),

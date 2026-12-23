@@ -1,19 +1,21 @@
 import unittest
 from datetime import date, datetime
+from types import SimpleNamespace
 
 import pandas as pd
 
 from bkwebapp.callbacks import (clicked_asset, get_flow_range, get_saving_rates, get_value_dates, period_label,
-                                reconcile_category, resolve_row_index)
+                                reconcile_category, resolve_row_index, saving_rate_years)
 from bkwebapp import defaults
-from bkwebapp.layouts.control_panel import year_options
+from bkwebapp.layouts.control_panel import period_options, year_options
+from bkwebapp.period import ALL_HISTORY, CUSTOM, calendar_year, resolve_period
 
 
 class TestCallbacks(unittest.TestCase):
     def test_date_helpers_are_importable_and_distinct(self):
         """The flow window must not reach back into the previous year's closing snapshot."""
-        self.assertEqual(get_value_dates(2026), [datetime(2025, 12, 31), datetime(2026, 12, 31)])
-        self.assertEqual(get_flow_range(2026), [datetime(2026, 1, 1), datetime(2026, 12, 31)])
+        self.assertEqual(get_value_dates(calendar_year(2026)), [datetime(2025, 12, 31), datetime(2026, 12, 31)])
+        self.assertEqual(get_flow_range(calendar_year(2026)), [datetime(2026, 1, 1), datetime(2026, 12, 31)])
 
 
 class TestReconcileCategory(unittest.TestCase):
@@ -92,3 +94,50 @@ class TestPeriod(unittest.TestCase):
         calls.clear()
         get_saving_rates(Figures(), 2023, date(2024, 2, 29))
         self.assertEqual(calls, [(2023, None), (2022, None)])
+
+
+class TestResolvePeriod(unittest.TestCase):
+    SNAPSHOT = SimpleNamespace(first_date=date(2013, 11, 5), last_date=date(2026, 12, 18), prices_last_date=date(2026, 12, 20))
+
+    def dates(self, selected):
+        period = resolve_period(selected, self.SNAPSHOT)
+        return str(period.start.date()), str(period.end.date()), period.year
+
+    def test_every_option_resolves(self):
+        self.assertEqual(self.dates(2014), ("2014-01-01", "2014-12-31", 2014))
+        self.assertEqual(self.dates("6M"), ("2026-06-21", "2026-12-20", None))
+        self.assertEqual(self.dates("2Y"), ("2024-12-21", "2026-12-20", None))
+        self.assertEqual(self.dates(ALL_HISTORY), ("2013-11-05", "2026-12-20", None))
+        for option in period_options(2026):
+            if option["value"] != CUSTOM:
+                self.dates(option["value"])
+
+    def test_custom_dates(self):
+        self.assertEqual(self.dates(["2020-03-15", "2021-02-10"]), ("2020-03-15", "2021-02-10", None))
+        self.assertEqual(self.dates(["2026-10-01", "2026-12-31"]), ("2026-10-01", "2026-12-20", None))  # stops with the data
+        self.assertEqual(self.dates(["2026-12-24", "2026-12-31"]), ("2026-12-20", "2026-12-20", None))  # after it: its last day
+        self.assertEqual(self.dates(["2025-01-01", "2025-12-31"]), ("2025-01-01", "2025-12-31", 2025))
+
+    def test_a_preset_that_is_a_calendar_year(self):
+        """The last 12 months of data that stops on 31-Dec: the same figures as that year."""
+        snapshot = SimpleNamespace(first_date=date(2013, 11, 5), last_date=date(2025, 12, 31), prices_last_date=date(2025, 12, 31))
+        self.assertEqual(resolve_period("1Y", snapshot), resolve_period(2025, snapshot))
+
+    def test_compared_with_the_same_dates_whole_years_earlier(self):
+        def earlier(selected):
+            period = resolve_period(selected, self.SNAPSHOT).earlier()
+            return str(period.start.date()), str(period.end.date())
+
+        self.assertEqual(earlier("6M"), ("2025-06-21", "2025-12-20"))
+        self.assertEqual(earlier("1Y"), ("2024-12-21", "2025-12-20"))
+        self.assertEqual(earlier("2Y"), ("2022-12-21", "2024-12-20"))
+
+    def test_saving_rate_years(self):
+        def years(selected):
+            shown = saving_rate_years(resolve_period(selected, self.SNAPSHOT), self.SNAPSHOT.first_date)
+            return shown[0], shown[-1]
+
+        self.assertEqual(years(2026), (2019, 2026))
+        self.assertEqual(years("6M"), (2019, 2026))
+        self.assertEqual(years(2014), (2013, 2014))  # not before the data
+        self.assertEqual(years(ALL_HISTORY), (2013, 2026))
