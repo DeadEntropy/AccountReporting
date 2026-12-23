@@ -5,6 +5,7 @@ import pandas as pd
 import glob
 import os
 import json
+import math
 from datetime import datetime
 from dateutil.relativedelta import relativedelta
 
@@ -70,14 +71,18 @@ def load_amortized(name: str, data: dict) -> pd.DataFrame:
     - every month from `start_date` (default `payment_date`): -amount / `months`, the cost. The last one takes the
       rounding difference, so the costs always add up to the bill.
 
-    `start_date` may be before `payment_date`: the balance is then negative (owed) until the bill is paid."""
+    `start_date` may be before `payment_date`: the balance is then negative (owed) until the bill is paid.
+
+    A negative `amount` spreads money received once (e.g. a pension rollover, earned over the years before): the signs
+    are reversed, so the balance is paid out on `payment_date` and an income comes in every month."""
     required = ["account_name", "amount", "months", "payment_date", "memo", "subcategory", "currency", "account_type"]
     missing = [key for key in required if key not in data]
     if missing:
         raise ValueError(f"Amortized entry '{name}': missing {', '.join(missing)}")
     amount, months = data["amount"], data["months"]
-    if isinstance(amount, bool) or not isinstance(amount, (int, float)) or not 0 < amount < float("inf"):
-        raise ValueError(f"Amortized entry '{name}': amount must be a positive number (the bill's total)")
+    if isinstance(amount, bool) or not isinstance(amount, (int, float)) or not math.isfinite(amount) or amount == 0:
+        raise ValueError(f"Amortized entry '{name}': amount must be a number other than 0 (the total: "
+                         "positive for a bill, negative for money received)")
     if isinstance(months, bool) or not isinstance(months, int) or months < 1:
         raise ValueError(f"Amortized entry '{name}': months must be a whole number, 1 or more")
     try:
@@ -87,7 +92,7 @@ def load_amortized(name: str, data: dict) -> pd.DataFrame:
         raise ValueError(f"Amortized entry '{name}': {e}") from e
 
     cents = round(amount * 100)
-    monthly = cents // months
+    monthly = abs(cents) // months * (1 if cents > 0 else -1)  # rounded towards 0: the last one keeps the sign
     costs = [monthly] * (months - 1) + [cents - monthly * (months - 1)]
 
     df = pd.DataFrame(
