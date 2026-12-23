@@ -317,7 +317,13 @@ def register_callbacks(app, source: DataSource, salary_settings: SalarySettings)
         years = list(range(selected_year - defaults.SAVING_RATE_YEARS + 1, selected_year + 1))
         history = figure_manager.get_figure_saving_rate_history(years, defaults.SAVING_RATE_GROUPS, {selected_year: period})
 
-        return tabs.get_tab_4(history, years[:-1])
+        income_vs_expenses = figure_manager.get_income_vs_expenses(get_flow_range(selected_year))
+        for bar in income_vs_expenses.data:
+            bar.name = tabs.friendly_name(bar.name)
+            bar.hovertemplate = f"{bar.name}: $%{{y:,.0f}}<extra></extra>"
+        income_vs_expenses.update_layout(title=f"Monthly salary (without bonus) and spending, {period}")
+
+        return tabs.get_tab_4(history, years[:-1], income_vs_expenses)
 
     @app.callback(
         Output("saving_rate_change_fig", "figure"),
