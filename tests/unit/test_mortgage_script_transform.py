@@ -70,6 +70,12 @@ def test_a_loan_paid_off_stops():
     assert df.Amount.sum() == pytest.approx(100000, abs=0.01)
 
 
+def test_an_entry_after_the_loan_is_paid_off_has_no_rows(tmp_path):
+    paid_off = {"take_periods": 3, "extra_payments": {"20-Mar-2020": 99000}}
+    after = {"skip_periods": 3, "take_periods": 2, "include_balance": True}
+    assert load(tmp_path, paid_off, after).Amount.sum() == pytest.approx(100000, abs=0.01)
+
+
 def test_the_opening_balance_is_what_is_owed_before_the_first_payment():
     first = mortgage.get_cashflows({**LOAN, "take_periods": 2})
     df = mortgage.get_cashflows({**LOAN, "skip_periods": 2, "take_periods": 1, "include_balance": True})

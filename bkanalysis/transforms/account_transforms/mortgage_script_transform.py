@@ -113,7 +113,7 @@ def get_cashflows(data, balances=None):
         interests = [x for y in [[i / 2, i / 2] for i in interests] for x in y]
 
     df_balance = pd.DataFrame(columns=["Date", "Account", "Currency", "Amount", "Subcategory", "Memo", "AccountType"])
-    if include_balance:
+    if include_balance and dates:  # no dates: not started yet, or already paid off
         df_balance.Date = [dates[0]]
         df_balance.Account = account_name
         df_balance.Currency = currency
