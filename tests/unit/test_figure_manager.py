@@ -102,6 +102,10 @@ class TestFigureManager:
         assert list(bars.x) == [9000.0, 100.0, -2500.0, -4000.0, 2600.0]
         assert bars.text[3] == "−$4,000" and bars.measure[-1] == "total"
 
+        fig = _build_figure_manager(config, rows).get_figure_waterfall(dates, include_capital_gain=False, display_name=str.upper)
+        assert [label.text for label in fig.layout.annotations] == list(fig.data[0].y)
+        assert fig.data[0].y[0] == "SALARY"
+
     def test_get_saving_ratio_without_income_returns_nan(self, config):
         """A period with no income must return NaN instead of dividing by zero."""
         rows = [("2023-03-01", -100.0, "USD", "Food", "Grocery", "Living Costs")]

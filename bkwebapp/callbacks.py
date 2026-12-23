@@ -202,9 +202,8 @@ def register_callbacks(app, source: DataSource, salary_settings: SalarySettings)
             get_flow_range(selected_year),
             salary_override=salary,
             include_capital_gain="include_capital_gain" in (include_capital_gain or []),
+            display_name=lambda name: ("Salary: " if name in salary.payrolls else "") + tabs.friendly_name(name),
         )
-        payrolls = set(salary.payrolls)
-        fig.update_traces(y=[("Salary: " if name in payrolls else "") + tabs.friendly_name(name) for name in fig.data[0].y])
         fig.update_layout(title=f"Income and spending, {period_label(selected_year, snapshot.last_date)}")
         return fig
 

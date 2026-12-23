@@ -363,8 +363,9 @@ class FigureManager:
         include_iat=False,
         salary_override: Salary = None,
         include_capital_gain: bool = True,
+        display_name=str,
     ):
-        """plots a waterfall chat showing the spending/incomes by category"""
+        """plots a waterfall chat showing the spending/incomes by category; `display_name` turns a category into its label"""
         df_expenses = self.transformation_manager.get_flow_values(
             date_range[0], date_range[1], account, how=how, include_iat=include_iat, include_full_types=True
         )
@@ -403,13 +404,15 @@ class FigureManager:
         total = categorised_flows.sum()
         amounts = [f"{'−' if x < 0 else '+'}${abs(x):,.0f}" for x in [*categorised_flows, total]]
 
+        labels = [display_name(name) for name in [*categorised_flows.index, total_label]]
+
         # The "total" measure is drawn by Plotly as the running sum of the preceding "relative" bars, whatever the value
         # supplied for it.
         fig = go.Figure(
             go.Waterfall(
                 orientation="h",
                 measure=["relative"] * len(categorised_flows) + ["total"],
-                y=[*categorised_flows.index, total_label],
+                y=labels,
                 x=[*categorised_flows, total],
                 text=amounts,
                 textposition="outside",
@@ -423,8 +426,12 @@ class FigureManager:
         )
 
         title = f"Income/Spending Summary {date_range[1].year}" if date_range is not None else "Income/Spending Summary"
-        # rows shaded in turn, from the label to the bar
-        for i in range(len(amounts)):
+        # rows shaded in turn, from the label to the bar; the labels are annotations, as Plotly can't left-align an axis' own
+        label_width = 20 + 7 * max(len(label) for label in labels)
+        for i, label in enumerate(labels):
+            fig.add_annotation(
+                xref="paper", x=0, xanchor="left", xshift=8 - label_width, y=i, yref="y", showarrow=False, text=label, font_size=13
+            )
             fig.add_shape(
                 type="rect", xref="paper", x0=-1, x1=1, y0=i - 0.5, y1=i + 0.5, layer="below",
                 fillcolor="#d9e4f1" if i % 2 == 0 else "#ffffff", line={"color": "#b8c4d2", "width": 1},
@@ -434,8 +441,8 @@ class FigureManager:
         room = (max(steps.max(), 0) - min(steps.min(), 0)) * 0.15  # for the amounts beside the bars
         fig.update_xaxes(range=[min(0, steps.min() - room), max(0, steps.max()) + room])
         fig.update_xaxes(showgrid=False, showticklabels=False, zeroline=True, zerolinecolor="#cccccc")
-        fig.update_yaxes(range=[len(amounts) - 0.5, -0.5], showgrid=False, ticklabelstandoff=8, tickfont_size=13)
-        fig.update_layout(showlegend=False, margin=dict(t=50, l=10, r=10, b=10), height=60 + 28 * len(amounts), title=title)
+        fig.update_yaxes(range=[len(amounts) - 0.5, -0.5], showgrid=False, showticklabels=False)
+        fig.update_layout(showlegend=False, margin=dict(t=50, l=label_width, r=10, b=10), height=60 + 28 * len(amounts), title=title)
         fig.update_layout(plot_bgcolor="rgba(0,0,0,0)")
 
         return fig
