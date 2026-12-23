@@ -713,6 +713,14 @@ class TestTransformationManagerCaching:
 
         assert len(sliced) < len(full)
 
+    def test_the_cache_keeps_the_latest_results_only(self, config, monkeypatch):
+        """Every custom period of the dashboard adds results: without a limit they would fill the memory."""
+        monkeypatch.setattr(transformation_manager.TransformationManager, "CACHE_SIZE", 4)
+        tm = self._create_manager(config)
+        for day in range(1, 11):
+            tm.get_flow_values(pd.Timestamp('2023-01-01'), pd.Timestamp(2023, 1, day))
+        assert len(tm._cache) == 4
+
     def test_group_transaction_clears_cache(self, config):
         """Re-grouping the transactions must invalidate all cached results."""
         tm = self._create_manager(config)

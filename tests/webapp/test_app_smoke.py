@@ -2,7 +2,7 @@
 on load and on each tab. Catches breakage from Dash, pandas or plotly upgrades without the real data."""
 
 import configparser
-from datetime import datetime
+from datetime import date, datetime
 
 import numpy as np
 import pandas as pd
@@ -13,6 +13,7 @@ from bkanalysis.managers import DataManager, FigureManager, MarketManager, Trans
 from bkwebapp import app as webapp
 from bkwebapp import callbacks as webapp_callbacks
 from bkwebapp import defaults, tabs
+from bkwebapp.data_source import Snapshot
 from bkwebapp.period import ALL_HISTORY, CUSTOM
 
 YEAR = datetime.today().year
@@ -151,6 +152,19 @@ def test_the_cards_of_a_range_add_up_to_the_wealth_change(dashboard, monkeypatch
     _, end, start, salary, spend, gains, _, imbalance, other = seen["args"][:9]
     # the shares bought on the first day of the data come from nowhere in this data set: part of `other` for ALL_HISTORY
     assert end - start == pytest.approx(salary.actual_salary + spend + gains + imbalance + other.sum(), abs=100)
+
+
+def test_a_period_after_the_last_prices(dashboard, monkeypatch):
+    """Transactions can go further than the prices: both columns hold the last prices, but keep a name each."""
+    _, callbacks = dashboard
+    monkeypatch.setattr(Snapshot, "prices_last_date", date(YEAR, 12, 18))
+    monkeypatch.setattr(Snapshot, "last_date", date(YEAR, 12, 21))
+    seen = {}
+    real = tabs.get_tab_1
+    monkeypatch.setattr(tabs, "get_tab_1", lambda *args: seen.update(table=args[0]) or real(*args))
+    for start, names in ((19, ["18-Dec-%y", "20-Dec-%y"]), (10, ["09-Dec-%y", "18-Dec-%y"])):
+        callbacks["update_tab_1"]([f"{YEAR}-12-{start}", f"{YEAR}-12-20"])
+        assert list(seen["table"].columns[1:]) == [date(YEAR, 1, 1).strftime(name) for name in names]
 
 
 def test_the_saving_rate_change_only_reads_the_years_offered(dashboard, monkeypatch):

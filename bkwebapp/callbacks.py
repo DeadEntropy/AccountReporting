@@ -186,9 +186,10 @@ def register_callbacks(app, source: DataSource, salary_settings: SalarySettings)
 
         unmatched_transfers = transformation_manager.get_unmatched_transfers(flow_range[0], flow_range[1])
 
-        # the closing column holds the latest prices while the period is in progress: name it by their date
+        # the closing column holds the latest prices while the period is in progress: name it by their date, unless
+        # the opening one, named by its own, holds them too (a period after the last prices)
         prices_last_date = snapshot.prices_last_date
-        if prices_last_date is not None and prices_last_date < value_dates[1].date():
+        if prices_last_date is not None and value_dates[0].date() < prices_last_date < value_dates[1].date():
             df_cash_account_type.columns = [*df_cash_account_type.columns[:2], f"{prices_last_date:%d-%b-%y}"]
 
         # the wealth chart is anchored on the opening balance so it lines up with the Wealth Change card
