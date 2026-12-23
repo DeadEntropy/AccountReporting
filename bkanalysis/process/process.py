@@ -147,9 +147,11 @@ class Process:
             key = memo_key(memo)
             if key in by_key:
                 return by_key[key]
-            if not self.interactive:
+            if not self.interactive or memo in self.unmapped_memos:  # unattended, or already skipped in this run
                 return self._mapping_unattended(memo, mapping)
             value = get_missing_map(memo, mapping)
+            if value == "":  # skipped: as in an unattended run
+                return self._mapping_unattended(memo, mapping)
             if key and key not in ambiguous_keys:
                 by_key[key] = value.strip().upper()  # the answer covers the same key later in this run
             return value
@@ -241,8 +243,10 @@ class Process:
                 master_type.append(m)
                 full_master_type.append(full_m)
             else:
-                if self.interactive:
+                t = ""
+                if self.interactive and memo not in self.unmapped_memos | self.untyped_memos:  # not skipped in this run
                     t, st = get_missing_type(memo, mapping_a, mapping_b)
+                if t:
                     new_row = pd.DataFrame([[memo, t, st]], columns=[MEMO_MAPPED, "Type", "SubType"])
                     self.map_main = pd.concat([self.map_main, new_row], ignore_index=True)
                 else:
