@@ -7,6 +7,7 @@ from datetime import datetime
 import pytest
 
 from bkwebapp import app_initialisation, salary_settings
+from bkwebapp.period import calendar_year
 from bkwebapp.salary_settings import build_salary
 
 
@@ -31,13 +32,13 @@ class TestSalary(unittest.TestCase):
     def test_salary_legacy(self):
         """The Legacy Salary class, as the app builds it."""
         self._legacy_pair_or_skip()
-        self.assert_salary(2024, build_salary(self.settings, self.transformation_manager, 2024, legacy=True))
+        self.assert_salary(2024, build_salary(self.settings, self.transformation_manager, calendar_year(2024), legacy=True))
 
     def test_salary_2024(self):
-        self.assert_salary(2024, build_salary(self.settings, self.transformation_manager, 2024))
+        self.assert_salary(2024, build_salary(self.settings, self.transformation_manager, calendar_year(2024)))
 
     def test_salary_2025(self):
-        self.assert_salary(2025, build_salary(self.settings, self.transformation_manager, 2025))
+        self.assert_salary(2025, build_salary(self.settings, self.transformation_manager, calendar_year(2025)))
 
     def test_salary_comparison(self):
         """The new Salary class agrees with the legacy one when given the same two employers and base salary."""
@@ -46,9 +47,9 @@ class TestSalary(unittest.TestCase):
             first: {**self.settings.employers[first], "base_salary": self.settings.legacy_base_salary.get(2024)},
             second: {**self.settings.employers[second], "base_salary": None},
         }
-        salary_legacy = build_salary(self.settings, self.transformation_manager, 2024, legacy=True)
+        salary_legacy = build_salary(self.settings, self.transformation_manager, calendar_year(2024), legacy=True)
         salary = build_salary(salary_settings.SalarySettings(employers=employers, exclude=self.settings.exclude),
-                              self.transformation_manager, 2024)
+                              self.transformation_manager, calendar_year(2024))
 
         self.assertEqual(salary.anchor_date, salary_legacy.anchor_date, msg="anchor_date should be equal to the provided date.")
         self.assertAlmostEqual(salary.actual_salary, salary_legacy.actual_salary, delta=0.01, msg="actual_salary should be equal to the expected value.")

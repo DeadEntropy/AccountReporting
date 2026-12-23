@@ -549,15 +549,17 @@ class FigureManager:
             return pd.concat([df_out, df_total]), self.get_asset_plot(df, asset_to_plot)
         return pd.concat([df_out, df_total]), self.get_asset_plot(df, df_out.index[0])
 
-    def get_saving_ratio(self, year=None, month=None, include_capital=False, include_bonus=False, until=None):
+    def get_saving_ratio(self, year=None, month=None, include_capital=False, include_bonus=False, until=None, date_range=None):
         """(salary - spending) / salary for a year or a month, in the reference currency; `until`: only the
-        transactions up to that date."""
+        transactions up to that date. date_range: [start, end], instead of a year or a month."""
         if year is None:
             year = datetime.now().year
         start = pd.Timestamp(year, month or 1, 1)
         end = start + (pd.offsets.YearEnd() if month is None else pd.offsets.MonthEnd())
         if until is not None:
             end = min(end, pd.Timestamp(until))
+        if date_range is not None:
+            start, end = date_range
         flows = self.transformation_manager.get_flow_values(start, end)
         df_income = flows[flows.FullMasterType.isin(["Income"])]
 

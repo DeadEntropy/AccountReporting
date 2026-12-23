@@ -359,6 +359,8 @@ class TransformationManager:
         max_date = self.market_manager.prices.index.levels[1].max()
         if date > max_date:
             date = max_date
+        if date < self.market_manager.prices.index.levels[1].min():
+            return pd.DataFrame({"Price": pd.Series(dtype=float)})  # before the data: no account yet
 
         prices = self.market_manager.prices.xs(date, level="Date")
 
@@ -371,7 +373,8 @@ class TransformationManager:
 
     def get_price_comparison_on_dates(self, date1: str, date2: str, by_account_type=True, threshold: float = 100) -> pd.DataFrame:
         """returns a DataFrame comparing the account type on 2 dates. An account counts as 0 on a date where its value
-        is not above threshold."""
+        is not above threshold. The two value columns are named by month (Dec-25), or by day if one isn't a month's end."""
+        label = "%b-%y" if all(pd.Timestamp(d).is_month_end for d in (date1, date2)) else "%d-%b-%y"
         df1 = self.__get_price_on_date(date1, threshold)
         df2 = self.__get_price_on_date(date2, threshold)
         df = pd.concat([df1, df2], axis=1).fillna(0.0)
@@ -384,9 +387,9 @@ class TransformationManager:
                 .sort_values(date1, ascending=False)
                 .reset_index()
             )
-            df.columns = ["AccountType"] + [f"{d.date():%b-%y}" for d in df.columns[1:]]
+            df.columns = ["AccountType"] + [d.strftime(label) for d in df.columns[1:]]
         else:
             df = df.rename_axis("Account").reset_index()
-            df.columns = ["Account"] + [f"{d.date():%b-%y}" for d in df.columns[1:]]
+            df.columns = ["Account"] + [d.strftime(label) for d in df.columns[1:]]
 
         return df
