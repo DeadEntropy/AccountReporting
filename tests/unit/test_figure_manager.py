@@ -143,6 +143,31 @@ class TestFigureManager:
         totals = {trace.name: sum(trace.y) for trace in fig.data}
         assert totals == {"Pay": 1000.0, "House": 160.0, "Food": 300.0}
 
+    def test_salary_and_spending_line_starts_at_the_wealth_and_ignores_the_rest(self, config):
+        fm = _build_figure_manager(
+            config,
+            [
+                ("2022-12-30", 2000.0, "GBP", "Others", "Others", "Ex. Income"),  # opening wealth: 3000 USD
+                ("2022-12-31", 800.0, "USD", "Salary", "Pay", "Income"),  # in the opening wealth, not counted again
+                ("2023-03-10", 1000.0, "USD", "Salary", "Pay", "Income"),
+                ("2023-03-11", 500.0, "USD", "Salary", "UBS Bonus", "Income"),
+                ("2023-03-12", 70.0, "USD", "Capital Earnings", "Dividend", "Income"),
+                ("2023-03-13", 90.0, "USD", "Tax", "Tax", "Tax"),
+                ("2023-03-14", 50.0, "USD", "Transfer", "Transfer", "Intra-Account Transfers"),
+                ("2023-03-15", -400.0, "USD", "House", "Works", "Living Costs"),
+                ("2023-09-15", -200.0, "GBP", "Food", "Grocery", "Living Costs"),  # at 1.5: -300 USD
+            ],
+        )
+        dates = [datetime(2022, 12, 31), datetime(2023, 12, 31)]
+        wealth, line = fm.get_figure_timeseries(dates, salary_and_spending=True).data
+        line = pd.Series(line.y, index=pd.DatetimeIndex(line.x))
+        assert line.iloc[0] == wealth.y[0] == 3800.0
+        assert line["2023-03-09"] == 3800.0
+        assert line["2023-03-14"] == 5300.0
+        assert line.iloc[-1] == 4600.0
+        assert wealth.y[-1] == 4810.0  # with the dividend, the tax refund and the transfer
+        assert len(fm.get_figure_timeseries(dates).data) == 1
+
     def test_the_history_and_the_change_add_up_to_the_saving_rate(self, config):
         fm = _build_figure_manager(
             config,

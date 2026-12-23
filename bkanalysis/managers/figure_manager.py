@@ -73,8 +73,10 @@ class FigureManager:
 
         return df_annotations.groupby("Date").agg({"Annotation": lambda x: "<br>".join(x)})
 
-    def get_figure_timeseries(self, date_range: list = None, account: str | list = None, annotation_count: int = 3) -> go.Figure:
-        """plots the timeseries of the account value"""
+    def get_figure_timeseries(
+        self, date_range: list = None, account: str | list = None, annotation_count: int = 3, salary_and_spending: bool = False
+    ) -> go.Figure:
+        """plots the timeseries of the account value; salary_and_spending: with the line of get_salary_and_spending_line"""
         df_values_timeseries = self.transformation_manager.get_values_timeseries(date_range, account)
         df_annotations = self.__get_timeseries_annotations(df_values_timeseries["TransactionValue_list"], annotation_count=annotation_count)
 
@@ -92,6 +94,21 @@ class FigureManager:
             yaxis_title="Currency",
             margin=dict(t=50),
         )
+
+        if salary_and_spending and len(df_values_timeseries) > 0:
+            line = self.get_salary_and_spending_line(df_values_timeseries["Value"], account)
+            fig.data[0].name = "Total wealth"
+            fig.add_trace(
+                go.Scatter(
+                    x=line.index,
+                    y=line,
+                    name="Salary and spending only",
+                    line=dict(color="#2a9d5c"),
+                    customdata=line - line.iloc[0],
+                    hovertemplate="%{x|%d %b %Y}: %{y:,.0f}<br>Since the start: %{customdata:+,.0f}",
+                )
+            )
+            fig.update_layout(legend=dict(orientation="h", x=1, xanchor="right", y=1.02, yanchor="bottom"))
 
         i = 0
         for annotation_date in df_annotations.index:
@@ -120,6 +137,16 @@ class FigureManager:
             i = i + 1
 
         return fig
+
+    def get_salary_and_spending_line(self, wealth: pd.Series, account: str | list = None) -> pd.Series:
+        """What `wealth` (by date) would be if, after its first date, only the salary (with the bonus) and the spending
+        had moved it: no market gains, tax, one-off income nor transfers. Same definitions as get_saving_ratio."""
+        flows = self.transformation_manager.get_flow_values(wealth.index[0], wealth.index[-1], account)
+        is_salary = (flows.FullType == "Salary") & (flows.FullMasterType == "Income")
+        flows = flows[is_salary | self.is_spending(flows)].reset_index()
+        flows = flows[flows.Date > wealth.index[0]]  # those of the first date are in its value already
+        daily = flows.groupby("Date").Value.sum().astype(float)
+        return float(wealth.iloc[0]) + daily.reindex(wealth.index, fill_value=0.0).cumsum()
 
     def get_total_wealth(self, date: datetime = None) -> float:
         """returns the total wealth at the given date"""

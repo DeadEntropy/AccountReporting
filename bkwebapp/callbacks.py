@@ -163,7 +163,7 @@ def register_callbacks(app, source: DataSource, salary_settings: SalarySettings)
             df_cash_account_type.columns = [*df_cash_account_type.columns[:2], f"{prices_last_date:%d-%b-%y}"]
 
         # the wealth chart is anchored on the opening balance so it lines up with the Wealth Change card
-        fig_wealth = figure_manager.get_figure_timeseries(value_dates)
+        fig_wealth = figure_manager.get_figure_timeseries(value_dates, salary_and_spending=True)
 
         saving_rate, previous_rate = get_saving_rates(figure_manager, selected_year, snapshot.last_date)
         saving_rate_with_bonus, previous_with_bonus = get_saving_rates(
