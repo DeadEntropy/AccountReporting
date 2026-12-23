@@ -25,8 +25,8 @@ def format_money(value):
 
 
 def friendly_name(name):
-    """A code of the data as shown: ACME_CORP -> Acme Corp. Other names are left as they are."""
-    return name.replace("_", " ").title() if "_" in name else name
+    """A category (defaults.CATEGORY_NAMES) or a code of the data as shown: ACME_CORP -> Acme Corp."""
+    return defaults.CATEGORY_NAMES.get(name) or (name.replace("_", " ").title() if "_" in name else name)
 
 
 def change_styles(*columns):
@@ -100,6 +100,18 @@ def get_iat_warning(iat_imbalance, unmatched=None, threshold=500):
     )
 
 
+def account_tooltips(accounts, account_types):
+    """For each account type, the accounts it holds and their latest value, as the tooltips of a DataTable. accounts:
+    AccountType, Account, then the values at the two dates; those empty at both are left out."""
+    start, end = accounts.columns[2:]
+    held = accounts[(accounts[start].abs() >= 1) | (accounts[end].abs() >= 1)]
+    held = held.sort_values(end, key=abs, ascending=False)
+    held = held.assign(Account=held.Account.str.replace(r"([\\`*_{}\[\]<>#|~])", r"\\\1", regex=True))  # shown as Markdown
+    lines = {kind: "\n".join(f"- {row.iloc[1]}: {format_money(row.iloc[3])}" for _, row in rows.iterrows())
+             for kind, rows in held.groupby(ACCOUNT_TYPE)}
+    return [{ACCOUNT_TYPE: {"value": lines.get(kind, "No account with a balance"), "type": "markdown"}} for kind in account_types]
+
+
 def get_tab_1(
     df_cash_account_type,
     total_value_end,
@@ -115,6 +127,7 @@ def get_tab_1(
     saving_rate_with_bonus=float("nan"),
     saving_rate_detail="",
     unmatched_transfers=None,
+    df_accounts=None,
 ):
     """Returns the layout of the first tab.
 
@@ -279,7 +292,7 @@ def get_tab_1(
                                 html.Div(
                                     [
                                         dcc.Graph(figure=fig_wealth),
-                                        html.Div("By type of account"),
+                                        html.Div(["By type of account ", card_note("(hover over a type to see its accounts)")]),
                                         dash_table.DataTable(
                                             columns=[
                                                 {"name": "Account type", "id": ACCOUNT_TYPE, "type": "text"},
@@ -288,6 +301,11 @@ def get_tab_1(
                                                 {"name": "Change", "id": "Change", "type": "numeric", "format": MONEY_CHANGE},
                                             ],
                                             data=accounts.to_dict("records"),
+                                            tooltip_data=[] if df_accounts is None
+                                            else account_tooltips(df_accounts, df_cash_account_type[ACCOUNT_TYPE]),
+                                            tooltip_delay=0,
+                                            tooltip_duration=None,  # as long as the mouse is there
+                                            css=[{"selector": ".dash-table-tooltip", "rule": "width: 360px; max-width: 360px;"}],
                                             style_table={"overflowX": "auto"},  # Handle table overflow
                                             style_cell={
                                                 "textAlign": "left",

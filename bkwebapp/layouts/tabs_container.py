@@ -3,6 +3,7 @@ import dash_bootstrap_components as dbc
 from dash import dcc, html
 
 from bkwebapp import defaults
+from bkwebapp.tabs import friendly_name
 
 TAB_BORDER = "1px solid #d6d6d6"
 
@@ -33,7 +34,7 @@ def category_options(categories):
         names = [category for category in categories if category.startswith(f"{level}: ")]
         if names:
             options.append({"label": html.Span(heading, className="fw-bold small text-muted"), "value": level, "disabled": True})
-            options += [{"label": category.split(": ", 1)[1], "value": category} for category in names]
+            options += [{"label": friendly_name(category.split(": ", 1)[1]), "value": category} for category in names]
     return options
 
 

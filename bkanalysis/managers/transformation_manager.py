@@ -369,10 +369,11 @@ class TransformationManager:
 
         return df_account[df_account.Price.apply(abs) > threshold]
 
-    def get_price_comparison_on_dates(self, date1: str, date2: str, by_account_type=True) -> pd.DataFrame:
-        """returns a DataFrame comparing the account type on 2 dates"""
-        df1 = self.__get_price_on_date(date1)
-        df2 = self.__get_price_on_date(date2)
+    def get_price_comparison_on_dates(self, date1: str, date2: str, by_account_type=True, threshold: float = 100) -> pd.DataFrame:
+        """returns a DataFrame comparing the account type on 2 dates. An account counts as 0 on a date where its value
+        is not above threshold."""
+        df1 = self.__get_price_on_date(date1, threshold)
+        df2 = self.__get_price_on_date(date2, threshold)
         df = pd.concat([df1, df2], axis=1).fillna(0.0)
         df.columns = [date1, date2]
 
@@ -385,6 +386,7 @@ class TransformationManager:
             )
             df.columns = ["AccountType"] + [f"{d.date():%b-%y}" for d in df.columns[1:]]
         else:
+            df = df.rename_axis("Account").reset_index()
             df.columns = ["Account"] + [f"{d.date():%b-%y}" for d in df.columns[1:]]
 
         return df

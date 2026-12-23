@@ -89,6 +89,27 @@ class TestFigureManager:
 
         assert isinstance(fig, go.Figure)
 
+    def test_waterfall_goes_from_the_incomes_to_the_total(self, config):
+        rows = [
+            ("2023-03-10", 9000.0, "USD", "Salary", "Pay", "Income"),
+            ("2023-03-11", -2500.0, "USD", "Food", "Grocery", "Living Costs"),
+            ("2023-03-12", -4000.0, "USD", "Rent", "Rent", "Living Costs"),
+            ("2023-03-13", 100.0, "USD", "Gifts", "Gifts", "Recreation"),  # small: in Others
+        ]
+        dates = [datetime(2023, 1, 1), datetime(2023, 12, 31)]
+        bars = _build_figure_manager(config, rows).get_figure_waterfall(dates, include_capital_gain=False).data[0]
+        assert list(bars.customdata) == ["<b>Income</b>", "Salary", "Others", "<b>Spending</b>", "Food", "Rent", "<b>Wealth change excl. market</b>"]
+        assert list(bars.x) == [None, 9000.0, 100.0, None, -2500.0, -4000.0, 2600.0]
+        assert bars.text[5] == "−$4,000" and bars.measure[-1] == "total"
+
+        fig = _build_figure_manager(config, rows).get_figure_waterfall(dates, include_capital_gain=False, display_name=str.upper)
+        assert [label.text for label in fig.layout.annotations] == list(fig.data[0].customdata)
+        assert fig.data[0].customdata[1] == "SALARY"
+
+        # two categories with the same display name keep a row each
+        same = _build_figure_manager(config, rows).get_figure_waterfall(dates, include_capital_gain=False, display_name=lambda _: "Same")
+        assert len(set(same.data[0].y)) == len(same.data[0].x) == 7
+
     def test_get_saving_ratio_without_income_returns_nan(self, config):
         """A period with no income must return NaN instead of dividing by zero."""
         rows = [("2023-03-01", -100.0, "USD", "Food", "Grocery", "Living Costs")]

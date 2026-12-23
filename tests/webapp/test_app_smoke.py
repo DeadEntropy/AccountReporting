@@ -11,6 +11,7 @@ from dash import exceptions
 
 from bkanalysis.managers import DataManager, FigureManager, MarketManager, TransformationManager
 from bkwebapp import app as webapp
+from bkwebapp import callbacks as webapp_callbacks
 from bkwebapp import defaults, tabs
 
 YEAR = datetime.today().year
@@ -105,10 +106,8 @@ def test_layout_has_every_callback_input(dashboard):
 def test_every_callback_renders(dashboard, year):
     _, callbacks = dashboard
     assert callbacks["update_tab_1"](year) is not None
-    closing = [callbacks["update_waterfall"](value, year).data[0].x[-1] for value in (None, [], ["include_capital_gain"])]
-    assert closing == ["Wealth change excl. market"] * 2 + ["Wealth change"]
-    waterfall = callbacks["update_waterfall"](None, year)
-    assert "%{x}" not in waterfall.data[0].hovertemplate and waterfall.data[0].text == waterfall.layout.xaxis.ticktext
+    closing = [callbacks["update_waterfall"](value, year).data[0].customdata[-1] for value in (None, [], ["include_capital_gain"])]
+    assert closing == ["<b>Wealth change excl. market</b>"] * 2 + ["<b>Wealth change</b>"]
     options, category = callbacks["update_category_options"](year, defaults.DEFAULT_CATEGORY)
     assert options, "the category dropdown must not be empty"
     for option in options:
@@ -142,11 +141,44 @@ def test_the_saving_rate_change_only_reads_the_years_offered(dashboard, monkeypa
 
 def test_labels():
     assert [tabs.format_money(v) for v in (1234.4, -1234.6, -0.2)] == ["$1,234", "−$1,235", "$0"]
-    assert [tabs.friendly_name(n) for n in ("ACME_CORP", "UBS", "Cloth & Decoration")] == ["Acme Corp", "UBS", "Cloth & Decoration"]
+    assert [tabs.friendly_name(n) for n in ("ACME_CORP", "UBS", "Cloth & Decoration")] == ["Acme Corp", "UBS", "Shopping"]
     unmatched = pd.DataFrame([(pd.Timestamp(2026, 1, 2), "Checking", "TO SAVINGS", -900.0)] * 12, columns=["Date", "Account", "MemoMapped", "Value"])
     warning = str(tabs.get_iat_warning(-900.0, unmatched))
     assert "off by −$900" in warning and warning.count("02-Jan-2026, Checking: −$900 (TO SAVINGS)") == 10 and "and 2 smaller" in warning
     assert tabs.get_iat_warning(100.0, unmatched) is None
+
+
+def test_account_tooltips_name_the_accounts_of_each_type():
+    accounts = pd.DataFrame(
+        [("saving", "Small", 0.0, 5.0), ("saving", "Big", 10.0, -900.0), ("saving", "Closed", 0.0, 0.0), ("auto", "Old", 0.0, 0.0)],
+        columns=["AccountType", "Account", "Dec-25", "Dec-26"],
+    )
+    saving, auto = (row["AccountType"]["value"] for row in tabs.account_tooltips(accounts, ["saving", "auto"]))
+    assert saving == "- Big: −$900\n- Small: $5"
+    assert auto == "No account with a balance"
+
+
+def test_account_tooltips_show_account_names_as_they_are():
+    accounts = pd.DataFrame([("saving", "*Joint* [my_pot]", 0.0, 5.0)], columns=["AccountType", "Account", "Dec-25", "Dec-26"])
+    assert tabs.account_tooltips(accounts, ["saving"])[0]["AccountType"]["value"] == r"- \*Joint\* \[my\_pot\]: $5"
+
+
+def test_account_tooltips_get_the_small_balances(dashboard, monkeypatch):
+    """The tables count an account under 100 as 0; its tooltip must still show the real balance."""
+    _, callbacks = dashboard
+    seen = {}
+    real = tabs.get_tab_1
+
+    def spy(*args):
+        seen["accounts"] = args[-1]
+        return real(*args)
+
+    monkeypatch.setattr(tabs, "get_tab_1", spy)
+    # one payment of 45 by card at the first date, two at the second
+    dates = [pd.Timestamp(YEAR - 1, 1, 31), pd.Timestamp(YEAR - 1, 2, 28)]
+    monkeypatch.setattr(webapp_callbacks, "get_value_dates", lambda year: dates)
+    callbacks["update_tab_1"](YEAR - 1)
+    assert seen["accounts"].set_index("Account").loc["Credit"].tolist()[1:] == [-45.0, -90.0]
 
 
 def test_total_spending_is_the_spending_of_the_saving_rate(dashboard, monkeypatch):
@@ -225,3 +257,7 @@ def app_layout_token(dashboard):
         return None
 
     return find(layout)
+
+
+def test_payments_without_a_category_have_a_name():
+    assert tabs.friendly_name(" ") == "Not categorised yet"

@@ -1,4 +1,5 @@
 from datetime import datetime
+import re
 
 import pandas as pd
 import plotly.graph_objects as go
@@ -363,8 +364,9 @@ class FigureManager:
         include_iat=False,
         salary_override: Salary = None,
         include_capital_gain: bool = True,
+        display_name=str,
     ):
-        """plots a waterfall chat showing the spending/incomes by category"""
+        """plots a waterfall chat showing the spending/incomes by category; `display_name` turns a category into its label"""
         df_expenses = self.transformation_manager.get_flow_values(
             date_range[0], date_range[1], account, how=how, include_iat=include_iat, include_full_types=True
         )
@@ -396,35 +398,62 @@ class FigureManager:
                 date_range=date_range, account=account
             )["CapitalGain"].sum()
 
-        categorised_flows = categorised_flows.sort_values(ascending=False)
+        # a plateau: the incomes from the largest, then the spending from the smallest
+        categorised_flows = categorised_flows.astype(float).sort_values(ascending=False)
         # not "savings": this sums every flow (tax, dividends, one-offs), the saving rate only salary and spending
         total_label = "Wealth change" if include_capital_gain else "Wealth change excl. market"
+        total = categorised_flows.sum()
+        # a heading (no value) above the incomes and one above the spending; bold, so never the name of a category
+        rows = []
+        for heading, flows in (
+            ("<b>Income</b>", categorised_flows[categorised_flows >= 0]),
+            ("<b>Spending</b>", categorised_flows[categorised_flows < 0]),
+        ):
+            if not flows.empty:
+                rows += [(heading, None), *((display_name(name), value) for name, value in flows.items())]
+        rows.append((f"<b>{display_name(total_label)}</b>", total))
+        labels, values = [label for label, _ in rows], [value for _, value in rows]
+        amounts = ["" if x is None else f"{'−' if x < 0 else '+'}${abs(x):,.0f}" for x in values]
 
-        # The "total" measure below is drawn by Plotly as the running sum of the preceding
-        # "relative" bars, regardless of the y value supplied for it; that supplied value still
-        # drives the hover text, so it must be the (positive) total, not its negation.
-        incremental_values = [
-            f"{x / 1000:,.0f}K" if abs(x) > 1000 else f"{x:,.0f}"
-            for x in list(categorised_flows.values) + [categorised_flows.values.sum()]
-        ]
-
+        # The "total" measure is drawn by Plotly as the running sum of the preceding "relative" bars, whatever the value
+        # supplied for it.
         fig = go.Figure(
             go.Waterfall(
-                name="20",
-                orientation="v",
-                measure=["relative" for b in categorised_flows] + ["total"],
-                x=list(categorised_flows.index) + [total_label],
+                orientation="h",
+                measure=["relative"] * (len(rows) - 1) + ["total"],
+                y=list(range(len(rows))),  # not the labels: two employers can share a display name, and equal positions would overlap
+                customdata=labels,
+                x=values,
+                text=amounts,
                 textposition="outside",
-                text=list(categorised_flows.index) + [total_label],
-                y=list(categorised_flows.values) + [categorised_flows.values.sum()],
-                connector={"line": {"color": "rgb(63, 63, 63)"}},
-                customdata=incremental_values,
-                hovertemplate="Category: %{x}<br>Value: %{customdata}<extra></extra>",
+                cliponaxis=False,
+                increasing_marker_color="#3D9970",
+                decreasing_marker_color="#FF4136",
+                totals_marker_color="#4499FF",
+                connector_line={"color": "#999999", "width": 1},
+                hovertemplate="%{customdata}: %{text}<extra></extra>",
             )
         )
 
         title = f"Income/Spending Summary {date_range[1].year}" if date_range is not None else "Income/Spending Summary"
-        fig.update_layout(showlegend=False, margin=dict(t=50), title=title)
+        # rows shaded in turn, from the label to the bar; the labels are annotations, as Plotly can't left-align an axis' own
+        label_width = 32 + 7 * max(len(re.sub("<.*?>", "", label)) for label in labels)
+        for i, label in enumerate(labels):
+            fig.add_annotation(
+                xref="paper", x=0, xanchor="left", xshift=(8 if label.startswith("<b>") else 20) - label_width, y=i, yref="y", showarrow=False, text=label, font_size=13
+            )
+            fig.add_shape(
+                type="rect", xref="paper", x0=-1, x1=1, y0=i - 0.5, y1=i + 0.5, layer="below",
+                fillcolor="#b9cbe0" if values[i] is None else "#d9e4f1" if i % 2 == 0 else "#ffffff", line={"color": "#b8c4d2", "width": 1},
+            )
+        fig.add_hline(y=len(amounts) - 1.5, line_color="#999999", line_width=1)
+        steps = categorised_flows.cumsum()
+        room = (max(steps.max(), 0) - min(steps.min(), 0)) * 0.15  # for the amounts beside the bars
+        fig.update_xaxes(range=[min(0, steps.min() - room), max(0, steps.max()) + room])
+        fig.update_xaxes(showgrid=False, showticklabels=False, zeroline=True, zerolinecolor="#cccccc")
+        fig.update_yaxes(range=[len(amounts) - 0.5, -0.5], showgrid=False, showticklabels=False)
+        fig.update_layout(showlegend=False, margin=dict(t=50, l=label_width, r=10, b=10), height=60 + 28 * len(amounts), title=title)
+        fig.update_layout(plot_bgcolor="rgba(0,0,0,0)")
 
         return fig
 
