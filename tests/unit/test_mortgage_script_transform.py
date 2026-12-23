@@ -52,6 +52,24 @@ def test_an_entry_continues_from_what_the_previous_one_left_owed(tmp_path):
     assert interests(whole)[1] == pytest.approx(1000 - (PAYMENT - 1000 + 5000) * 0.01, abs=0.01)
 
 
+def test_the_order_of_the_entries_in_the_file_does_not_matter(tmp_path):
+    first, second = {"take_periods": 2, "overpayment": 5000}, {"skip_periods": 2, "take_periods": 2}
+    assert interests(load(tmp_path, second, first)) == interests(load(tmp_path, first, second))
+
+
+def test_an_extra_payment_at_the_end_of_a_month_is_counted():
+    loan = {**LOAN, "start_date": "31-Jan-2020", "take_periods": 3}  # payments on 29-Feb, 31-Mar and 30-Apr
+    plain = interests(mortgage.get_cashflows(loan))
+    df = mortgage.get_cashflows({**loan, "extra_payments": {"30-Mar-2020": 10000}})
+    assert interests(df)[1] == pytest.approx(plain[1] - 100, abs=0.01)
+
+
+def test_a_loan_paid_off_stops():
+    df = mortgage.get_cashflows({**LOAN, "take_periods": 12, "extra_payments": {"20-Mar-2020": 99000}})
+    assert len(interests(df)) == 3  # April's payment is what is left
+    assert df.Amount.sum() == pytest.approx(100000, abs=0.01)
+
+
 def test_the_opening_balance_is_what_is_owed_before_the_first_payment():
     first = mortgage.get_cashflows({**LOAN, "take_periods": 2})
     df = mortgage.get_cashflows({**LOAN, "skip_periods": 2, "take_periods": 1, "include_balance": True})

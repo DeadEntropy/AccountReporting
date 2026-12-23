@@ -44,7 +44,8 @@ def load(path_in: str, config, *args):
 
     dfs = []
     balances = {}
-    for _, data in json_obj.items():
+    # by period, whatever their order in the file: an entry starts from what the previous one left owed
+    for data in sorted(json_obj.values(), key=lambda entry: entry.get("skip_periods", 0)):
         dfs.append(get_cashflows(data, balances))
 
     return pd.concat(dfs).sort_values("Date")
@@ -82,13 +83,9 @@ def get_cashflows(data, balances=None):
 
     loan = Loan(principal=principal, interest=interest, term=term)
 
-    dates = [start_date + relativedelta(months=i) for i in range(skip_periods, last_period)]
-    monthly_payment = float(loan.monthly_payment)
-    payments = [monthly_payment + escrow + overpayment for _ in dates]
-
     # an entry without take_periods has no end: a payment made today may come before its month is counted in last_period
     first_day = start_date + relativedelta(months=skip_periods)
-    end = first_day + relativedelta(months=take_periods) if "take_periods" in data else datetime.max
+    end = start_date + relativedelta(months=skip_periods + take_periods) if "take_periods" in data else datetime.max
     outside = [date for date in extra_payments if not first_day <= date < end]
     if outside:
         raise ValueError(f"Mortgage extra payments outside the periods of their entry: {[f'{d:%d-%b-%Y}' for d in outside]}.")
@@ -96,11 +93,18 @@ def get_cashflows(data, balances=None):
     # what is owed before the first payment of this entry
     opening_balance = balances.get((account_name, start_date, skip_periods), float(loan.schedule()[skip_periods - 1].balance))
     balance = opening_balance
-    interests = []
-    for date in dates:
-        interests.append(-round(balance * interest / 12, 2))
-        repaid = sum(amount for day, amount in extra_payments.items() if date <= day < date + relativedelta(months=1))
-        balance = round(balance - interests[-1] - monthly_payment - overpayment - repaid, 2)
+    dates, payments, interests = [], [], []
+    for i in range(skip_periods, last_period):
+        if balance <= 0:  # paid off
+            break
+        date, next_date = start_date + relativedelta(months=i), start_date + relativedelta(months=i + 1)
+        charged = round(balance * interest / 12, 2)
+        paid = min(float(loan.monthly_payment) + overpayment, balance + charged)
+        repaid = sum(amount for day, amount in extra_payments.items() if date <= day < next_date)
+        balance = round(balance + charged - paid - repaid, 2)
+        dates.append(date)
+        payments.append(paid + escrow)
+        interests.append(-charged)
     balances[(account_name, start_date, last_period)] = balance
 
     if payments_per_month > 1:
