@@ -1,0 +1,82 @@
+"""The mortgage rows computed from the loan's terms: the interest is charged on what is really owed."""
+
+import json
+from datetime import datetime
+
+import pytest
+
+from bkanalysis.transforms.account_transforms import mortgage_script_transform as mortgage
+
+# 12% a year: 1% a month on what is owed. Monthly payment: 1,028.61
+LOAN = {
+    "account_name": "MTG",
+    "start_date": "1-Jan-2020",
+    "currency": "USD",
+    "principal": 100000,
+    "interest": 0.12,
+    "term": 30,
+}
+PAYMENT = 1028.61
+
+
+def interests(df):
+    return [-x for x in df[df.Memo == "Mortgage Interest"].sort_values("Date").Amount]
+
+
+def load(tmp_path, *entries):
+    path = tmp_path / "mortgages.json"
+    path.write_text(json.dumps({f"Loan{i}": {**LOAN, **entry} for i, entry in enumerate(entries)}))
+    return mortgage.load(str(path), None)
+
+
+def test_without_extra_payments_the_interest_follows_the_loan_schedule():
+    df = mortgage.get_cashflows({**LOAN, "take_periods": 3})
+    owed = [100000, 100000 - (PAYMENT - 1000)]
+    owed.append(owed[1] * 1.01 - PAYMENT)
+    assert interests(df) == pytest.approx([x * 0.01 for x in owed], abs=0.01)
+
+
+def test_an_extra_payment_lowers_the_interest_from_the_next_month():
+    df = mortgage.get_cashflows({**LOAN, "take_periods": 3, "extra_payments": {"20-Mar-2020": 10000}})
+    plain = interests(mortgage.get_cashflows({**LOAN, "take_periods": 3}))
+    assert interests(df)[:2] == plain[:2]  # February's and March's payments come before it
+    assert interests(df)[2] == pytest.approx(plain[2] - 100, abs=0.01)
+    extra = df[(df.Memo == "Loan Payment") & (df.Amount == 10000)]
+    assert [f"{date:%Y-%m-%d}" for date in extra.Date] == ["2020-03-20"]
+
+
+def test_an_entry_continues_from_what_the_previous_one_left_owed(tmp_path):
+    split = load(tmp_path, {"take_periods": 2, "overpayment": 5000}, {"skip_periods": 2, "take_periods": 2, "overpayment": 5000})
+    whole = load(tmp_path, {"take_periods": 4, "overpayment": 5000})
+    assert interests(split) == interests(whole)
+    assert interests(whole)[1] == pytest.approx(1000 - (PAYMENT - 1000 + 5000) * 0.01, abs=0.01)
+
+
+def test_the_opening_balance_is_what_is_owed_before_the_first_payment():
+    first = mortgage.get_cashflows({**LOAN, "take_periods": 2})
+    df = mortgage.get_cashflows({**LOAN, "skip_periods": 2, "take_periods": 1, "include_balance": True})
+    opening = -df[df.Memo == "Loan Transfer"].Amount.iloc[0]
+    assert opening == pytest.approx(100000 - first.Amount.sum(), abs=0.02)
+    assert interests(df)[0] == pytest.approx(opening * 0.01, abs=0.01)
+
+
+def test_the_rows_do_not_depend_on_the_number_of_payments_a_month():
+    entry = {**LOAN, "take_periods": 3, "overpayment": 200, "extra_payments": {"20-Mar-2020": 10000}}
+    twice = mortgage.get_cashflows({**entry, "payments_per_month": 2})
+    assert twice.Amount.sum() == pytest.approx(mortgage.get_cashflows(entry).Amount.sum(), abs=0.01)
+
+
+@pytest.mark.parametrize(
+    ("extra", "message"),
+    [({"20-Mar-2020": -1}, "cannot be negative"), ({"20-Mar-2021": 1}, "outside the periods"), ({"20-Jan-2020": 1}, "outside")],
+)
+def test_a_wrong_extra_payment_is_refused(extra, message):
+    with pytest.raises(ValueError, match=message):
+        mortgage.get_cashflows({**LOAN, "take_periods": 3, "extra_payments": extra})
+
+
+def test_an_extra_payment_made_today_is_accepted_and_a_future_one_waits():
+    today, later = datetime.now(), datetime(datetime.now().year + 1, 12, 31)
+    extra = {f"{today:%d-%b-%Y}": 700, f"{later:%d-%b-%Y}": 900}
+    amounts = list(mortgage.get_cashflows({**LOAN, "extra_payments": extra}).Amount)
+    assert 700 in amounts and 900 not in amounts
