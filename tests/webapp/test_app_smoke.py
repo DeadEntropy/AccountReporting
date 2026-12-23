@@ -2,17 +2,19 @@
 on load and on each tab. Catches breakage from Dash, pandas or plotly upgrades without the real data."""
 
 import configparser
-from datetime import datetime
+from datetime import date, datetime
 
 import numpy as np
 import pandas as pd
 import pytest
-from dash import exceptions
+from dash import exceptions, no_update
 
 from bkanalysis.managers import DataManager, FigureManager, MarketManager, TransformationManager
 from bkwebapp import app as webapp
 from bkwebapp import callbacks as webapp_callbacks
 from bkwebapp import defaults, tabs
+from bkwebapp.data_source import Snapshot
+from bkwebapp.period import ALL_HISTORY, CUSTOM
 
 YEAR = datetime.today().year
 COLUMNS = ["Account", "Asset", "Quantity", "MemoMapped", "Type", "SubType", "FullType", "FullSubType", "MasterType",
@@ -98,11 +100,11 @@ def test_layout_has_every_callback_input(dashboard):
                 collect(child)
 
     collect(app.layout())  # a function: built on each page load, from the current data
-    assert {"year-dropdown", "category-dropdown", "tab1", "tab2", "tab3", "tab4",
+    assert {"year-dropdown", "period", "custom-dates", "custom-dates-panel", "category-dropdown", "tab1", "tab2", "tab3", "tab4",
             "data-version", "data-check", "data-status"} <= layout_ids
 
 
-@pytest.mark.parametrize("year", [YEAR - 1, YEAR])
+@pytest.mark.parametrize("year", [YEAR - 1, YEAR, "6M", "2Y", ALL_HISTORY, [f"{YEAR - 1}-03-10", f"{YEAR - 1}-09-20"]])
 def test_every_callback_renders(dashboard, year):
     _, callbacks = dashboard
     assert callbacks["update_tab_1"](year) is not None
@@ -127,6 +129,42 @@ def test_every_callback_renders(dashboard, year):
     for cell, rows in ((None, None), (click, [{"AssetMapped": "Total"}]), (click, [{"AssetMapped": "SOLD SINCE"}])):
         with pytest.raises(exceptions.PreventUpdate):
             callbacks["update_capital"](cell, None, rows, year)
+
+
+def test_period_selection(dashboard):
+    _, callbacks = dashboard
+    update = callbacks["update_period"]
+    assert update(YEAR - 1, None, None, YEAR) == (YEAR - 1, {"display": "none"}, f"{YEAR - 1}-01-01", f"{YEAR - 1}-12-31")
+    assert update("2Y", None, None, YEAR)[0] == "2Y"
+    dates = [f"{YEAR - 1}-03-10", f"{YEAR}-03-20"]
+    assert update(CUSTOM, *dates, YEAR)[:2] == (dates, {})
+    for unchanged in ((*dates, dates), (dates[0], None, YEAR), (dates[1], dates[0], YEAR)):
+        assert update(CUSTOM, *unchanged)[0] is no_update
+
+
+@pytest.mark.parametrize("selected", ["2Y", [f"{YEAR}-12-30", f"{YEAR}-12-31"], ALL_HISTORY, [f"{YEAR - 1}-03-10", f"{YEAR}-05-20"], [f"{YEAR - 1}-03-10", f"{YEAR - 1}-03-20"]])
+def test_the_cards_of_a_range_add_up_to_the_wealth_change(dashboard, monkeypatch, selected):
+    _, callbacks = dashboard
+    seen = {}
+    real = tabs.get_tab_1
+    monkeypatch.setattr(tabs, "get_tab_1", lambda *args: seen.update(args=args) or real(*args))
+    callbacks["update_tab_1"](selected)
+    _, end, start, salary, spend, gains, _, imbalance, other = seen["args"][:9]
+    # the shares bought on the first day of the data come from nowhere in this data set: part of `other` for ALL_HISTORY
+    assert end - start == pytest.approx(salary.actual_salary + spend + gains + imbalance + other.sum(), abs=100)
+
+
+def test_a_period_after_the_last_prices(dashboard, monkeypatch):
+    """Transactions can go further than the prices: both columns hold the last prices, but keep a name each."""
+    _, callbacks = dashboard
+    monkeypatch.setattr(Snapshot, "prices_last_date", date(YEAR, 12, 18))
+    monkeypatch.setattr(Snapshot, "last_date", date(YEAR, 12, 21))
+    seen = {}
+    real = tabs.get_tab_1
+    monkeypatch.setattr(tabs, "get_tab_1", lambda *args: seen.update(table=args[0]) or real(*args))
+    for start, names in ((19, ["18-Dec-%y", "20-Dec-%y"]), (10, ["09-Dec-%y", "18-Dec-%y"])):
+        callbacks["update_tab_1"]([f"{YEAR}-12-{start}", f"{YEAR}-12-20"])
+        assert list(seen["table"].columns[1:]) == [date(YEAR, 1, 1).strftime(name) for name in names]
 
 
 def test_the_saving_rate_change_only_reads_the_years_offered(dashboard, monkeypatch):

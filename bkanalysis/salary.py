@@ -69,18 +69,17 @@ class Salary:
     OTHER_PAYROLLS = "Other Payrolls"
     AMOUNT_CCY = "AmountCcy"
 
-    def __prepare_scalar(self, year):
+    def __prepare_scalar(self, first_month, last_month, prev_year_end):
         self.payrolls = list(self.salaries_info.keys()) + [Salary.OTHER_PAYROLLS]
-        prev_year_end = f"{year-1}-12"
 
         self.outstanding_salaries = {
-            payroll: -self.monthly_salaries.loc[f"{year}":f"{year}-12"][f"GAP_{payroll}"].sum() for payroll in self.salaries_info.keys()
+            payroll: -self.monthly_salaries.loc[first_month:last_month][f"GAP_{payroll}"].sum() for payroll in self.salaries_info.keys()
         }
         self.outstanding_salaries[Salary.OTHER_PAYROLLS] = 0.0
         self.outstanding_salary = sum(self.outstanding_salaries.values())
 
         self.total_received_salaries = {
-            payroll: self.monthly_salaries.loc[f"{year}":f"{year}-12"][payroll].sum() for payroll in self.payrolls
+            payroll: self.monthly_salaries.loc[first_month:last_month][payroll].sum() for payroll in self.payrolls
         }
         self.total_received_salary = sum(self.total_received_salaries.values())
 
@@ -110,7 +109,9 @@ class Salary:
         anchor_date: datetime = datetime(2023, 1, 1),
         salaries_info: dict = None,
         exclude: list = None,
+        date_range: list = None,
     ):
+        """The salary of `year`; date_range ([start, end]): only what was received between these dates, instead."""
         assert anchor_date.year < year, "anchor date is within the selected year, it must be before."
         self.anchor_date = anchor_date
 
@@ -120,6 +121,8 @@ class Salary:
         df_fl = transformation_manager.get_flow_values()
         df_salary = df_fl[df_fl.Type == "S"].reset_index()
         df_salary = df_salary[df_salary.Date > anchor_date]
+        if date_range is not None:
+            df_salary = df_salary[(df_salary.Date >= date_range[0]) & (df_salary.Date <= date_range[1])]
         df_salary["MONTH"] = df_salary.Date.dt.strftime("%Y-%m")
         self.monthly_salaries = (
             pd.DataFrame(
@@ -153,7 +156,11 @@ class Salary:
         self.other_payroll_columns = [p for p in df_salary.MemoMapped.unique() if p not in explicit_payrolls and p not in exclude]
         self.monthly_salaries[Salary.OTHER_PAYROLLS] = self.monthly_salaries[self.other_payroll_columns].sum(axis=1)
 
-        self.__prepare_scalar(year)
+        if date_range is None:
+            self.__prepare_scalar(f"{year}", f"{year}-12", f"{year-1}-12")
+        else:
+            months = [f"{d:%Y-%m}" for d in (*date_range, date_range[0] - pd.DateOffset(months=1))]
+            self.__prepare_scalar(*months)
 
 
 class SalaryLegacy:

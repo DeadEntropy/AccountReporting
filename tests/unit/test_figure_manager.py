@@ -136,10 +136,14 @@ class TestFigureManager:
         assert math.isclose(fm.get_saving_ratio(2023, include_bonus=True), 1040 / 1500)
         assert math.isclose(fm.get_saving_ratio(2023, until=datetime(2023, 6, 30)), 0.84)
         assert math.isclose(fm.get_saving_ratio(2023, month=3), 0.84)
+        dates = [datetime(2023, 3, 1), datetime(2023, 9, 30)]
+        assert math.isclose(fm.get_saving_ratio(date_range=dates), 0.54)
+        assert math.isclose(fm.get_saving_ratio(date_range=dates, until=datetime(2023, 6, 30)), 0.84)
 
     def test_monthly_chart_uses_the_saving_rate_definition(self, config):
         """Salary only (no dividends), in the reference currency, and a credit lowers the spending."""
         fig = self._saving_rate_manager(config).get_income_vs_expenses([datetime(2023, 1, 1), datetime(2023, 12, 31)])
+        assert list(fig.data[0].hovertext) == ["2023-03"]
         totals = {trace.name: sum(trace.y) for trace in fig.data}
         assert totals == {"Pay": 1000.0, "House": 160.0, "Food": 300.0}
 

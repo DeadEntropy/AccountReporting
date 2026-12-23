@@ -578,13 +578,15 @@ class FigureManager:
             return pd.concat([df_out, df_total]), self.get_asset_plot(df, asset_to_plot)
         return pd.concat([df_out, df_total]), self.get_asset_plot(df, df_out.index[0])
 
-    def get_saving_ratio(self, year=None, month=None, include_capital=False, include_bonus=False, until=None):
+    def get_saving_ratio(self, year=None, month=None, include_capital=False, include_bonus=False, until=None, date_range=None):
         """(salary - spending) / salary for a year or a month, in the reference currency; `until`: only the
-        transactions up to that date."""
+        transactions up to that date. date_range: [start, end], instead of a year or a month."""
         if year is None:
             year = datetime.now().year
         start = pd.Timestamp(year, month or 1, 1)
         end = start + (pd.offsets.YearEnd() if month is None else pd.offsets.MonthEnd())
+        if date_range is not None:
+            start, end = date_range
         if until is not None:
             end = min(end, pd.Timestamp(until))
         flows = self.transformation_manager.get_flow_values(start, end)
@@ -827,8 +829,9 @@ class FigureManager:
                     name=ftype,
                     marker_color=cool_colors[i % len(cool_colors)],
                     width=bar_width,
+                    hovertext=grp["Month"],  # not every month has its label on the axis
                     customdata=[f"{ft}: ${q:,.0f}" for (ft, q) in zip(grp.FullSubType, grp.Quantity)],
-                    hovertemplate="%{customdata}<extra></extra>",
+                    hovertemplate="%{hovertext}, %{customdata}<extra></extra>",
                 )
             )
 
@@ -842,15 +845,17 @@ class FigureManager:
                     name=ftype,
                     marker_color=warm_colors[i % len(warm_colors)],
                     width=bar_width,
+                    hovertext=grp["Month"],  # not every month has its label on the axis
                     customdata=[f"{ft}: ${q:,.0f}" for (ft, q) in zip(grp.FullType, grp.Quantity)],
-                    hovertemplate="%{customdata}<extra></extra>",
+                    hovertemplate="%{hovertext}, %{customdata}<extra></extra>",
                 )
             )
 
+        step = len(months) // 36 + 1  # over 3 years or so, not every month has its label: they would overlap
         fig.update_layout(
             barmode="stack",
             title=f"Monthly Salary ({'excl.' if exclude_bonus else 'incl.'} bonus) versus Spending by Type",
-            xaxis=dict(tickmode="array", tickvals=list(pos.values()), ticktext=months, title="Month"),
+            xaxis=dict(tickmode="array", tickvals=list(pos.values())[::step], ticktext=months[::step], title="Month"),
             yaxis=dict(title="Amount"),
             margin=dict(t=50, b=5, l=0, r=0),
         )

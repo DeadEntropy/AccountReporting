@@ -73,8 +73,14 @@ def from_config(config):
     )
 
 
-def build_salary(settings, transformation_manager, selected_year, legacy=False):
-    """The Salary (or SalaryLegacy) of `selected_year`, anchored on Jan 1 of the year before."""
+def build_salary(settings, transformation_manager, period, legacy=False):
+    """The Salary (or SalaryLegacy) of a year, anchored on Jan 1 of the year before. For any other period, the Salary
+    received between its dates: a monthly base salary can't be compared with part of a month, so none is outstanding."""
+    if period.year is None:
+        employers = {name: {**info, "base_salary": None} for name, info in settings.employers.items()}
+        dates = [period.start, period.end]
+        return Salary(transformation_manager, period.start.year, datetime(period.start.year - 1, 1, 1), employers, list(settings.exclude), dates)
+    selected_year = period.year
     anchor_date = datetime(selected_year - 1, 1, 1)
     if legacy:
         first, second = settings.legacy_pair()
