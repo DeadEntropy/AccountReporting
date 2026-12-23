@@ -30,7 +30,7 @@ def load(path_in, config, sep=",", *args):
     df_out.Date = pd.to_datetime(df["Run Date"].str.strip(), format="%m/%d/%Y")
     df_out.Account = "Fidelity Brokerage"
     df_out.Currency = [config["cash_account"] if s.isspace() else s.strip() for s in df.Symbol]
-    df_out.Amount = [a if ccy == config["cash_account"] else q for (q, a, ccy) in zip(df.Quantity, df["Amount ($)"], df_out.Currency)]
+    df_out.Amount = [a if s.isspace() else q for (q, a, s) in zip(df.Quantity, df["Amount ($)"], df.Symbol)]
     df_out.Memo = df.Action
     df_out.Subcategory = df["Security Description"]
 
