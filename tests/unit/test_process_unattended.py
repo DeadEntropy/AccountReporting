@@ -207,6 +207,30 @@ class TestInteractiveUnchanged:
         df = Process(config).process(transactions(["Tesco"]))
         assert (df.iloc[0].MemoMapped, df.iloc[0].Type, df.iloc[0].SubType) == ("TESCO", "FOOD", "GROCERY")
 
+    def test_without_an_answer_the_files_are_not_rewritten(self, config, mapping_dir, monkeypatch):
+        """They may have been replaced while the notebook was open."""
+        monkeypatch.setattr("builtins.input", lambda *_a: "")
+        pr = Process(config)
+        pr.process(transactions(["Mystery Shop"]))
+        newer = MAPPING_FILES["MemoMapping.csv"] + "MYSTERY SHOP,TESCO\n"
+        (mapping_dir / "MemoMapping.csv").write_text(newer)
+        pr.__del__()
+        assert (mapping_dir / "MemoMapping.csv").read_text() == newer
+
+    def test_a_chosen_suggestion_with_only_a_subtype_is_saved(self, config, mapping_dir, monkeypatch):
+        with open(mapping_dir / "TypeMapping.csv", "a") as f:
+            f.write("CORNER SHOP,,GROCERY\n")
+        answers = iter(["CORNER SHOPS", "n", "1"])  # the name, not the similar one, then the first suggested type
+        monkeypatch.setattr("builtins.input", lambda *_a: next(answers))
+        with open(mapping_dir / "MemoMapping.csv", "a") as f:
+            f.write("CORNER SHOP,CORNER SHOP\n")
+        pr = Process(config)
+        df = pr.process(transactions(["Grocer round the bend"]))
+        assert (df.iloc[0].MemoMapped, df.iloc[0].Type, df.iloc[0].SubType) == ("CORNER SHOPS", "", "GROCERY")
+        pr.__del__()
+        saved = pd.read_csv(mapping_dir / "TypeMapping.csv").fillna("")
+        assert ("CORNER SHOPS", "", "GROCERY") in set(saved.itertuples(index=False, name=None))
+
     def test_an_empty_type_keeps_the_name_and_saves_no_type(self, config, mapping_dir, monkeypatch):
         answers = iter(["BATH AND BODY", " "])  # one question each, for two payments
         monkeypatch.setattr("builtins.input", lambda *_a: next(answers))
