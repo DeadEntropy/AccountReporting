@@ -2,13 +2,15 @@
 import dash_bootstrap_components as dbc
 from dash import html
 
+TITLE = "Household Finances"
+
 
 def get_title():
     """generate the title of the app"""
     return dbc.Row(
         dbc.Col(
             html.H1(
-                "Year-End Spending Analysis",
+                TITLE,
                 className="text-center",
                 style={
                     "fontWeight": "bold",

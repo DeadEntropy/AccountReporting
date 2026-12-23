@@ -10,6 +10,22 @@ FIRST_YEAR = 2016
 DEFAULT_CATEGORY = "SubType: Grocery"
 CATEGORY_MAP = {"MasterType": "FullType", "Type": "FullSubType", "SubType": "MemoMapped"}
 THRESHOLD = 1000
+# the levels of the category dropdown, in its order: {prefix of the category: heading}
+CATEGORY_LEVELS = {"MasterType": "Groups", "Type": "Categories", "SubType": "Sub-categories"}
+
+# How to show the account types of the config
+ACCOUNT_TYPE_NAMES = {
+    "flat": "Property",
+    "liquid": "Liquid investments",
+    "illiquid": "Illiquid assets",
+    "pension": "Pensions",
+    "saving": "Savings accounts",
+    "current": "Current accounts",
+    "business": "Business accounts",
+    "credit": "Credit cards & loans",
+    "mortgage": "Mortgage",
+    "auto": "Car",
+}
 
 # Reporting Currency
 REF_CURRENCY = "USD"

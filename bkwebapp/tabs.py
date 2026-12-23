@@ -1,13 +1,41 @@
 import math
 
 from dash import dcc, html, dash_table
-from dash.dash_table.Format import Format, Scheme
+from dash.dash_table.Format import Format, Scheme, Sign, Symbol
 import dash_bootstrap_components as dbc
 from bkanalysis.salary import Salary
+
+from bkwebapp import defaults
 
 ACCOUNT_TYPE = "AccountType"
 ASSET_MAPPED = "AssetMapped"
 PANEL_CLASS = "border p-3"  # bordered wrapper around a figure
+
+# Tables: amounts in dollars, numbers aligned on the right, colour for changes only
+MONEY = Format(precision=0, scheme=Scheme.fixed, group=True, symbol=Symbol.yes)
+MONEY_CHANGE = Format(precision=0, scheme=Scheme.fixed, group=True, symbol=Symbol.yes, sign=Sign.positive)
+PERCENT_CHANGE = Format(precision=1, scheme=Scheme.percentage, group=True, sign=Sign.positive)
+NUMBERS_RIGHT = [{"if": {"column_type": "numeric"}, "textAlign": "right"}]
+
+
+def format_money(value):
+    """An amount in whole dollars, the sign first: −$1,234."""
+    amount = f"${abs(value):,.0f}"
+    return f"−{amount}" if value < 0 and amount != "$0" else amount
+
+
+def friendly_name(name):
+    """A code of the data as shown: ACME_CORP -> Acme Corp. Other names are left as they are."""
+    return name.replace("_", " ").title() if "_" in name else name
+
+
+def change_styles(*columns):
+    """Table styles: the changes in green or red."""
+    return [
+        {"if": {"filter_query": f"{{{column}}} {sign} 0", "column_id": column}, "color": color}
+        for column in columns
+        for sign, color in ((">", "green"), ("<", "red"))
+    ]
 
 
 def section_separator():
@@ -33,22 +61,39 @@ def card_note(text):
     return html.Small(text, className="text-muted")
 
 
-def get_iat_warning(iat_imbalance, threshold=500):
+def get_iat_warning(iat_imbalance, unmatched=None, threshold=500):
     """Banner shown when intra-account-transfer legs fail to net to zero.
 
     They should always net to zero: an IAT moves value between two tracked accounts. A residual means
     a leg is missing, mis-tagged, or straddles the data cut-off, and since IAT legs are excluded from
     every flow-based figure while still moving the balances, that residual is exactly the amount by
-    which the flow view cannot reconcile to the change in wealth. Surfaced rather than hidden."""
+    which the flow view cannot reconcile to the change in wealth. Surfaced rather than hidden, with the
+    largest transfers whose other side is missing (`unmatched`, see get_unmatched_transfers) to look into."""
     if iat_imbalance is None or abs(iat_imbalance) <= threshold:
         return None
 
+    details = None
+    if unmatched is not None and len(unmatched) > 0:
+        shown = unmatched.head(10)
+        more = len(unmatched) - len(shown)
+        details = html.Details(
+            [
+                html.Summary("Show the transfers to check"),
+                html.Small("Found by comparing amounts and dates: a lead, which may not explain the whole difference."),
+                html.Ul(
+                    [html.Li(f"{t.Date:%d-%b-%Y}, {t.Account}: {format_money(t.Value)} ({t.MemoMapped})") for t in shown.itertuples()]
+                    + ([html.Li(f"and {more} smaller")] if more else []),
+                    className="mb-0",
+                ),
+            ]
+        )
+
     return dbc.Alert(
         [
-            html.Strong("Intra-account transfers do not net to zero: "),
-            f"${iat_imbalance:,.0f}. ",
-            "The wealth change and the flow-based figures (salary, spending, capital gain) "
-            "cannot reconcile by this amount.",
+            html.Strong(f"Transfers between your accounts are off by {format_money(iat_imbalance)}: "),
+            "the other side of some of them is missing, so the wealth change doesn't match the salary, spending and "
+            "market gains by this amount.",
+            *([details] if details is not None else []),
         ],
         color="warning",
         className="mb-3 py-2",
@@ -62,7 +107,6 @@ def get_tab_1(
     salary: Salary,
     total_spend,
     capital_gain,
-    fig_spend_waterfall,
     fig_wealth,
     iat_imbalance=None,
     other_income=None,
@@ -70,6 +114,7 @@ def get_tab_1(
     saving_rate=float("nan"),
     saving_rate_with_bonus=float("nan"),
     saving_rate_detail="",
+    unmatched_transfers=None,
 ):
     """Returns the layout of the first tab.
 
@@ -83,16 +128,21 @@ def get_tab_1(
     parts = {} if other_income is None else dict(other_income)
     other_income = sum(parts.values())
     other_income_detail = "\n".join(
-        f"{name}: ${value:,.0f}" for name, value in sorted(parts.items(), key=lambda part: -abs(part[1])) if abs(value) >= 1
+        f"{friendly_name(name)}: {format_money(value)}" for name, value in sorted(parts.items(), key=lambda part: -abs(part[1])) if abs(value) >= 1
     )
 
     first_month = df_cash_account_type.columns[1]
     last_month = df_cash_account_type.columns[2]
+    accounts = df_cash_account_type.assign(
+        **{
+            ACCOUNT_TYPE: [defaults.ACCOUNT_TYPE_NAMES.get(name, name) for name in df_cash_account_type[ACCOUNT_TYPE]],
+            "Change": df_cash_account_type[last_month] - df_cash_account_type[first_month],
+        }
+    )
 
     capital_gain_color = get_color(capital_gain, threshold=500)
     yoy_wealth_change_color = get_color(total_value_end - total_value_start, threshold=500)
-    other_income_color = get_color(other_income, threshold=500)
-    iat_warning = get_iat_warning(iat_imbalance)
+    iat_warning = get_iat_warning(iat_imbalance, unmatched_transfers)
 
     return dbc.Container(
         [
@@ -113,8 +163,8 @@ def get_tab_1(
                                         [
                                             html.H4("Total Wealth", className="card-title"),
                                             html.H2(
-                                                f"${total_value_end:,.0f}",
-                                                className="card-text text-success fw-bold",
+                                                format_money(total_value_end),
+                                                className="card-text fs-3 text-nowrap fw-bold",
                                             ),
                                             card_note(f"at {last_month}"),
                                         ]
@@ -129,8 +179,8 @@ def get_tab_1(
                                         [
                                             html.H4("Wealth Change", className="card-title"),
                                             html.H2(
-                                                f"${total_value_end - total_value_start:,.0f}",
-                                                className=f"card-text {yoy_wealth_change_color} fw-bold",
+                                                format_money(total_value_end - total_value_start),
+                                                className=f"card-text fs-3 text-nowrap {yoy_wealth_change_color} fw-bold",
                                             ),
                                             card_note(f"{period}, incl. market gains"),
                                         ]
@@ -144,7 +194,7 @@ def get_tab_1(
                                     dbc.CardBody(
                                         [
                                             html.H4("Saving Rate", className="card-title"),
-                                            html.H2(format_rate(saving_rate), className="card-text fw-bold", title=saving_rate_detail),
+                                            html.H2(format_rate(saving_rate), className="card-text fs-3 text-nowrap fw-bold", title=saving_rate_detail),
                                             card_note(f"{format_rate(saving_rate_with_bonus)} with bonus"),
                                         ]
                                     ),
@@ -161,8 +211,8 @@ def get_tab_1(
                                                 className="card-title",
                                             ),
                                             html.H2(
-                                                f"${salary.actual_salary:,.0f}",
-                                                className="card-text text-success fw-bold",
+                                                format_money(salary.actual_salary),
+                                                className="card-text fs-3 text-nowrap fw-bold",
                                             ),
                                             card_note("incl. bonus and pension"),
                                         ]
@@ -177,8 +227,8 @@ def get_tab_1(
                                         [
                                             html.H4("Market Gains", className="card-title"),
                                             html.H2(
-                                                f"${capital_gain:,.0f}",
-                                                className=f"card-text {capital_gain_color} fw-bold",
+                                                format_money(capital_gain),
+                                                className=f"card-text fs-3 text-nowrap {capital_gain_color} fw-bold",
                                             ),
                                             card_note("price changes only"),
                                         ]
@@ -193,8 +243,8 @@ def get_tab_1(
                                         [
                                             html.H4("Total Spending", className="card-title"),
                                             html.H2(
-                                                f"${total_spend:,.0f}",
-                                                className="card-text text-danger fw-bold",
+                                                format_money(total_spend),
+                                                className="card-text fs-3 text-nowrap fw-bold",
                                             ),
                                             card_note("excl. tax and share purchases"),
                                         ]
@@ -209,8 +259,8 @@ def get_tab_1(
                                         [
                                             html.H4("Tax refunds & other", className="card-title"),
                                             html.H2(
-                                                f"${other_income:,.0f}",
-                                                className=f"card-text {other_income_color} fw-bold",
+                                                format_money(other_income),
+                                                className="card-text fs-3 text-nowrap fw-bold",
                                                 title=other_income_detail,
                                             ),
                                             card_note("hover for the detail"),
@@ -229,36 +279,15 @@ def get_tab_1(
                                 html.Div(
                                     [
                                         dcc.Graph(figure=fig_wealth),
-                                        html.Div("Breakdown by Account Type"),
+                                        html.Div("By type of account"),
                                         dash_table.DataTable(
                                             columns=[
-                                                {
-                                                    "name": "Account Type",
-                                                    "id": ACCOUNT_TYPE,
-                                                    "type": "text",
-                                                },
-                                                {
-                                                    "name": first_month,
-                                                    "id": first_month,
-                                                    "type": "numeric",
-                                                    "format": Format(
-                                                        precision=0,
-                                                        scheme=Scheme.fixed,
-                                                        group=True,
-                                                    ),
-                                                },
-                                                {
-                                                    "name": last_month,
-                                                    "id": last_month,
-                                                    "type": "numeric",
-                                                    "format": Format(
-                                                        precision=0,
-                                                        scheme=Scheme.fixed,
-                                                        group=True,
-                                                    ),
-                                                },
+                                                {"name": "Account type", "id": ACCOUNT_TYPE, "type": "text"},
+                                                {"name": first_month, "id": first_month, "type": "numeric", "format": MONEY},
+                                                {"name": last_month, "id": last_month, "type": "numeric", "format": MONEY},
+                                                {"name": "Change", "id": "Change", "type": "numeric", "format": MONEY_CHANGE},
                                             ],
-                                            data=df_cash_account_type.to_dict("records"),
+                                            data=accounts.to_dict("records"),
                                             style_table={"overflowX": "auto"},  # Handle table overflow
                                             style_cell={
                                                 "textAlign": "left",
@@ -269,40 +298,8 @@ def get_tab_1(
                                                 "backgroundColor": "lightgrey",
                                                 "fontWeight": "bold",
                                             },
-                                            style_data_conditional=[
-                                                {
-                                                    "if": {
-                                                        "filter_query": f"{{{first_month}}} > 0",
-                                                        "column_id": first_month,
-                                                    },
-                                                    "color": "green",
-                                                    "fontWeight": "bold",
-                                                },
-                                                {
-                                                    "if": {
-                                                        "filter_query": f"{{{first_month}}} < 0",
-                                                        "column_id": first_month,
-                                                    },
-                                                    "color": "red",
-                                                    "fontWeight": "bold",
-                                                },
-                                                {
-                                                    "if": {
-                                                        "filter_query": f"{{{last_month}}} > 0",
-                                                        "column_id": last_month,
-                                                    },
-                                                    "color": "green",
-                                                    "fontWeight": "bold",
-                                                },
-                                                {
-                                                    "if": {
-                                                        "filter_query": f"{{{last_month}}} < 0",
-                                                        "column_id": last_month,
-                                                    },
-                                                    "color": "red",
-                                                    "fontWeight": "bold",
-                                                },
-                                            ],
+                                            style_cell_conditional=NUMBERS_RIGHT,
+                                            style_data_conditional=change_styles("Change"),
                                             style_as_list_view=True,  # Render rows more compactly
                                         ),
                                     ],
@@ -314,7 +311,15 @@ def get_tab_1(
                             dbc.Col(
                                 html.Div(
                                     [
-                                        dcc.Graph(figure=fig_spend_waterfall),
+                                        # persistence: the choice survives a change of year, which rebuilds the tab
+                                        dcc.Checklist(
+                                            id="capital-gain-checkbox",
+                                            options=[{"label": " Include market gains", "value": "include_capital_gain"}],
+                                            value=[],
+                                            persistence=True,
+                                            persistence_type="session",
+                                        ),
+                                        dcc.Graph(id="waterfall_fig"),
                                     ],
                                     className=PANEL_CLASS,
                                 ),
@@ -334,10 +339,6 @@ def get_tab_2(total_spend, category_spend, category, fig_category_brkdn, fig_spe
     """Returns the layout of the second tab. category_spend is the whole category's total: df_category_brkdn
     holds only its largest items."""
 
-    # Spending arrives as a negative flow, so get_color already renders a large spend red. Its
-    # threshold is the band around zero that counts as neutral, not a sign convention.
-    category_spend_color = get_color(category_spend, threshold=50)
-
     return dbc.Row(
         [
             # Separator
@@ -353,8 +354,8 @@ def get_tab_2(total_spend, category_spend, category, fig_category_brkdn, fig_spe
                                         [
                                             html.H4("Total Spending", className="card-title"),
                                             html.H2(
-                                                f"${total_spend:,.0f}",
-                                                className="card-text text-danger fw-bold",
+                                                format_money(total_spend),
+                                                className="card-text fs-3 text-nowrap fw-bold",
                                             ),
                                         ]
                                     ),
@@ -369,8 +370,8 @@ def get_tab_2(total_spend, category_spend, category, fig_category_brkdn, fig_spe
                                         [
                                             html.H4(f"{category} Spending", className="card-title"),
                                             html.H2(
-                                                f"${category_spend:,.0f}",
-                                                className=f"card-text {category_spend_color} fw-bold",
+                                                format_money(category_spend),
+                                                className="card-text fs-3 text-nowrap fw-bold",
                                             ),
                                         ]
                                     ),
@@ -390,15 +391,15 @@ def get_tab_2(total_spend, category_spend, category, fig_category_brkdn, fig_spe
                     dash_table.DataTable(
                         columns=[
                             {
-                                "name": df_category_brkdn.columns[0],
+                                "name": "Payee",
                                 "id": df_category_brkdn.columns[0],
                                 "type": "text",
                             },
                             {
-                                "name": df_category_brkdn.columns[1],
+                                "name": "Amount",
                                 "id": df_category_brkdn.columns[1],
                                 "type": "numeric",
-                                "format": Format(precision=0, scheme=Scheme.fixed, group=True),
+                                "format": MONEY,
                             },
                         ],
                         data=df_category_brkdn.to_dict("records"),
@@ -411,7 +412,7 @@ def get_tab_2(total_spend, category_spend, category, fig_category_brkdn, fig_spe
                         style_header={
                             "fontWeight": "bold",
                         },
-                        style_data_conditional=[],
+                        style_cell_conditional=NUMBERS_RIGHT,
                         style_as_list_view=True,  # Render rows more compactly
                     ),  # Bottom-right
                 ],
@@ -422,8 +423,18 @@ def get_tab_2(total_spend, category_spend, category, fig_category_brkdn, fig_spe
     )
 
 
+def capital_row_styles(asset):
+    """Styles of the investments table, with the row of the plotted asset marked."""
+    quoted = str(asset).replace('"', '\\"')
+    return [
+        *change_styles("CapitalGain", "Return"),
+        {"if": {"filter_query": '{AssetMapped} = "' + quoted + '"'}, "backgroundColor": "#e3effc", "fontWeight": "bold"},
+        {"if": {"state": "active"}, "backgroundColor": "#e3effc", "border": "1px solid #d3d3d3"},  # the row is the selection
+    ]
+
+
 def get_tab_3(capital_df, capital_fig):
-    """Returns the layout of the 'Capital Breakdown' tab"""
+    """Returns the layout of the 'Investments' tab; capital_fig plots the first asset of the table"""
     assert capital_df.columns[0] == ASSET_MAPPED, f"Incorrect Columns, expected {ASSET_MAPPED} but got {capital_df.columns[0]}."
     start_value = capital_df.columns[1]
     capital_gain = capital_df.columns[2]
@@ -432,41 +443,10 @@ def get_tab_3(capital_df, capital_fig):
     dash_tbl_capital = dash_table.DataTable(
         id="capital_tbl",
         columns=[
-            {
-                "name": "Asset Code",
-                "id": "AssetMapped",
-                "type": "text",
-            },
-            {
-                "name": start_value,
-                "id": start_value,
-                "type": "numeric",
-                "format": Format(
-                    precision=0,
-                    scheme=Scheme.fixed,
-                    group=True,
-                ),
-            },
-            {
-                "name": capital_gain,
-                "id": capital_gain,
-                "type": "numeric",
-                "format": Format(
-                    precision=0,
-                    scheme=Scheme.fixed,
-                    group=True,
-                ),
-            },
-            {
-                "name": yoy_return,
-                "id": yoy_return,
-                "type": "numeric",
-                "format": Format(
-                    precision=1,
-                    scheme=Scheme.percentage,
-                    group=True,
-                ),
-            },
+            {"name": "Asset", "id": ASSET_MAPPED, "type": "text"},
+            {"name": "Start value", "id": start_value, "type": "numeric", "format": MONEY},
+            {"name": "Gain", "id": capital_gain, "type": "numeric", "format": MONEY_CHANGE},
+            {"name": "Return", "id": yoy_return, "type": "numeric", "format": PERCENT_CHANGE},
         ],
         data=capital_df.to_dict("records"),
         style_table={"overflowX": "auto"},  # Handle table overflow
@@ -479,43 +459,10 @@ def get_tab_3(capital_df, capital_fig):
             "backgroundColor": "lightgrey",
             "fontWeight": "bold",
         },
-        style_data_conditional=[
-            {
-                "if": {
-                    "filter_query": f"{{{capital_gain}}} > 0",
-                    "column_id": capital_gain,
-                },
-                "color": "green",
-                "fontWeight": "bold",
-            },
-            {
-                "if": {
-                    "filter_query": f"{{{capital_gain}}} < 0",
-                    "column_id": capital_gain,
-                },
-                "color": "red",
-                "fontWeight": "bold",
-            },
-            {
-                "if": {
-                    "filter_query": f"{{{yoy_return}}} > 0",
-                    "column_id": yoy_return,
-                },
-                "color": "green",
-                "fontWeight": "bold",
-            },
-            {
-                "if": {
-                    "filter_query": f"{{{yoy_return}}} < 0",
-                    "column_id": yoy_return,
-                },
-                "color": "red",
-                "fontWeight": "bold",
-            },
-        ],
+        style_cell_conditional=NUMBERS_RIGHT,
+        style_data_conditional=capital_row_styles(capital_df[ASSET_MAPPED].iloc[0]),
+        css=[{"selector": "tr:hover td", "rule": "background-color: #f2f2f2 !important; cursor: pointer;"}],
         style_as_list_view=True,  # Render rows more compactly
-        # row_selectable="single",  # enable click-to-select
-        # selected_rows=[],  # start with none selected
     )
 
     return dbc.Row(
@@ -525,7 +472,10 @@ def get_tab_3(capital_df, capital_fig):
                 dbc.Row(
                     [
                         dbc.Col(dcc.Graph(id="capital_fig", figure=capital_fig), width=6),
-                        dbc.Col(dash_tbl_capital, width=6),
+                        dbc.Col(
+                            [html.Div("Click an asset to see its chart.", className="text-muted mb-2"), dash_tbl_capital],
+                            width=6,
+                        ),
                     ],
                     className=PANEL_CLASS,
                 ),

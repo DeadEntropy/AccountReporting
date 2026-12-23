@@ -13,7 +13,7 @@ from bkwebapp.data_source import CHECK_SECONDS, DataSource
 from bkwebapp.layouts.control_panel import get_control_panel
 from bkwebapp.layouts.data_status import get_data_status
 from bkwebapp.layouts.tabs_container import get_tabs
-from bkwebapp.layouts.title import get_title
+from bkwebapp.layouts.title import TITLE, get_title
 from bkwebapp import defaults, salary_settings
 
 # Read at startup rather than hardcoded: a module-level False makes every branch below dead code,
@@ -51,6 +51,7 @@ def create_app(watch: bool = False):
     # initial layout; without it Dash reports "ID not found in layout" in the browser.
     app = Dash(
         __name__,
+        title=TITLE,
         external_stylesheets=[dbc.themes.CYBORG if USE_DARK_MODE else dbc.themes.BOOTSTRAP],
         suppress_callback_exceptions=True,
     )
@@ -73,8 +74,8 @@ def create_app(watch: bool = False):
                     type="circle",
                     overlay_style={"visibility": "visible", "filter": "blur(2px)"},
                     children=[
-                        get_control_panel(default_year, categories, default_category),
-                        get_tabs(),
+                        get_control_panel(default_year),
+                        get_tabs(categories, default_category),
                     ],
                 ),
             ],

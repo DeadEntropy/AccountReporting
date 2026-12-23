@@ -8,11 +8,11 @@ The app is designed to run as a Docker container on a home server and to read **
 
 ## Features
 
-The dashboard is organised in four tabs, driven by a year selector, a category selector and a "Capital Gain" toggle:
+The dashboard is organised in four tabs, driven by a year selector:
 
-1. **Wealth Breakdown** — cards for total wealth and its change, the saving rate with and without bonus, received salary, capital gain, total spending, and tax refunds & other; a wealth time series with notable-transaction annotations; a breakdown by account type; and an income/spending waterfall.
-2. **Spending Details** — a sunburst of all spending by category, plus a monthly bar chart and a top-items table for the selected category.
-3. **Capital PnL Breakdown** — capital gain per asset with start value and yearly return; clicking a row plots the asset's quantity, price and value evolution.
+1. **Wealth** — cards for total wealth and its change, the saving rate with and without bonus, received salary, capital gain, total spending, and tax refunds & other; a wealth time series with notable-transaction annotations; a breakdown by account type; and an income/spending waterfall, with or without the market gains. When the transfers between accounts don't net to zero, a warning lists those without their other side.
+2. **Spending** — a sunburst of all spending by category, plus a monthly bar chart and a top-items table for the selected category.
+3. **Investments** — capital gain per asset with start value and yearly return; clicking a row plots the asset's quantity, price and value evolution.
 4. **Saving Rate** — the rate over the last years with the share of the salary each group of spending takes (groups in `defaults.py`), and what explains the change against the years picked, by category and sub-category. Saving rate = (salary - spending) / salary, in the reporting currency; tax, dividends, one-off income and share purchases stay out of it. For a year in progress, the explanation (and the hover of the Saving Rate card) uses the same period of the other years; the history shows full past years.
 
 ## How it works
