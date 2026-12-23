@@ -123,14 +123,37 @@ class TestAmortized:
         ({"currency": None}, "missing currency"),
         ({"payment_date": "31-Feb-2025"}, "day"),
         ({"start_date": "2025-01-01"}, "does not match"),
-        ({"amount": -100}, "positive number"),
-        ({"amount": "100"}, "positive number"),
+        ({"amount": 0}, "other than 0"),
+        ({"amount": "100"}, "other than 0"),
+        ({"amount": float("nan")}, "other than 0"),
+        ({"amount": float("-inf")}, "other than 0"),
         ({"months": 0}, "whole number"),
         ({"months": 1.5}, "whole number"),
     ])
     def test_invalid_entries_are_named(self, tmp_path, changes, message):
         with pytest.raises(ValueError, match=f"'my bill'.*{message}"):
             load(tmp_path, **{"my bill": amortized(**changes)})
+
+
+class TestAmortizedIncome:
+    """a negative amount: money received once, spread over the months it was earned in"""
+
+    ENTRY = {"amount": -100.0, "start_date": "15-Jan-2025", "memo": "CONTRIBUTIONS", "payment_memo": "ROLLOVER"}
+
+    def test_income_every_month_then_the_balance_leaves(self, tmp_path):
+        df = load(tmp_path, a=amortized(**self.ENTRY))
+        assert dates(df) == ["2025-01-15", "2025-02-15", "2025-03-15", "2025-11-15"]
+        assert list(df.Memo) == ["CONTRIBUTIONS"] * 3 + ["ROLLOVER"]
+        assert list(df.Amount) == [33.34, 33.34, 33.32, -100.0]
+        assert df.Amount.sum() == pytest.approx(0)
+
+    @pytest.mark.parametrize("received, problems", [(100.0, 0), (-100.0, 1)])
+    def test_checked_against_the_money_received(self, tmp_path, received, problems):
+        rows = [("Prepaid - Bill", -100.0, "scripts.json"), ("401k", received, "bank.csv")]
+        df = pd.DataFrame(rows, columns=["Account", "Quantity", "SourceFile"])
+        df = df.assign(Date=pd.Timestamp(2025, 11, 15), Asset="USD", Type="IAT", SubType="IAT")
+        path = write(tmp_path, a=amortized(**self.ENTRY))
+        assert len(script_transform.check_payments([path], df)) == problems
 
 
 class TestCheckPayments:
