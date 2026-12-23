@@ -76,6 +76,46 @@ def test_an_entry_after_the_loan_is_paid_off_has_no_rows(tmp_path):
     assert load(tmp_path, paid_off, after).Amount.sum() == pytest.approx(100000, abs=0.01)
 
 
+def test_an_extra_payment_is_limited_to_what_is_owed():
+    entry = {**LOAN, "take_periods": 5, "include_balance": True, "extra_payments": {"20-Mar-2020": 200000, "20-Apr-2020": 700}}
+    df = mortgage.get_cashflows(entry)
+    assert df.Amount.sum() == pytest.approx(0, abs=0.01)
+    assert 700 not in list(df.Amount)
+
+
+def test_a_loan_paid_off_stays_paid_off_after_a_gap(tmp_path):
+    paid_off = {"take_periods": 3, "extra_payments": {"20-Mar-2020": 200000}}
+    after = {"skip_periods": 4, "take_periods": 2, "extra_payments": {"20-Jun-2020": 700}}
+    assert load(tmp_path, paid_off, after).Amount.sum() == pytest.approx(100000, abs=0.01)
+
+
+@pytest.mark.parametrize("skip", [1, 3])
+def test_entries_that_do_not_follow_each_other_are_refused(tmp_path, skip):
+    with pytest.raises(ValueError, match="must follow each other"):
+        load(tmp_path, {"take_periods": 2}, {"skip_periods": skip, "take_periods": 2})
+
+
+def test_an_entry_not_started_yet_has_no_rows(tmp_path):
+    now = {"take_periods": 2}
+    assert len(load(tmp_path, now, {"skip_periods": 300, "take_periods": 2})) == len(load(tmp_path, now))
+
+
+def test_an_entry_beyond_the_term_has_no_rows():
+    assert mortgage.get_cashflows({**LOAN, "term": 1, "skip_periods": 24, "take_periods": 2}).empty
+
+
+def test_two_loans_of_one_account_keep_their_own_balance(tmp_path):
+    other = {"principal": 50000, "currency": "EUR"}
+    both = load(tmp_path, {"take_periods": 2}, {**other, "take_periods": 2}, {"skip_periods": 2, "take_periods": 2})
+    alone = load(tmp_path, {"take_periods": 4})
+    assert interests(both[both.Currency == "USD"]) == interests(alone)
+
+
+def test_the_amounts_are_in_cents():
+    df = mortgage.get_cashflows({**LOAN, "take_periods": 3, "overpayment": 0.004, "extra_payments": {"20-Mar-2020": 100.004}})
+    assert all(amount == round(amount, 2) for amount in df.Amount)
+
+
 def test_the_opening_balance_is_what_is_owed_before_the_first_payment():
     first = mortgage.get_cashflows({**LOAN, "take_periods": 2})
     df = mortgage.get_cashflows({**LOAN, "skip_periods": 2, "take_periods": 1, "include_balance": True})

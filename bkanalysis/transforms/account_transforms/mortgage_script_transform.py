@@ -54,7 +54,7 @@ def load(path_in: str, config, *args):
 def get_cashflows(data, balances=None):
     """The rows of one entry. The interest is charged on what is really owed, after the overpayments and the
     `extra_payments` ({"20-Mar-2020": 10000}: one-off repayments of principal, on top of the monthly payments).
-    `balances` carries what is owed from an entry to the one that continues the same loan."""
+    `balances` carries the next period and what is owed from an entry to the one that continues the same loan."""
     balances = {} if balances is None else balances
     start_date = datetime.strptime(data["start_date"], "%d-%b-%Y")
     interest = data["interest"]
@@ -72,6 +72,9 @@ def get_cashflows(data, balances=None):
     extra_payments = {datetime.strptime(date, "%d-%b-%Y"): amount for date, amount in data.get("extra_payments", {}).items()}
     if any(amount < 0 for amount in extra_payments.values()):
         raise ValueError(f"Mortgage extra payments cannot be negative: {data['extra_payments']}.")
+    # in cents, like what is owed
+    overpayment = round(overpayment, 2)
+    extra_payments = {day: round(float(amount), 2) for day, amount in sorted(extra_payments.items())}
     payments_per_month = data["payments_per_month"] if "payments_per_month" in data else 1
 
     days_alive = (datetime.now() - start_date).days
@@ -91,21 +94,43 @@ def get_cashflows(data, balances=None):
         raise ValueError(f"Mortgage extra payments outside the periods of their entry: {[f'{d:%d-%b-%Y}' for d in outside]}.")
 
     # what is owed before the first payment of this entry
-    opening_balance = balances.get((account_name, start_date, skip_periods), float(loan.schedule()[skip_periods - 1].balance))
+    loan_key = (account_name, currency, start_date, principal)
+    started = last_period > skip_periods
+    if loan_key in balances:
+        next_period, opening_balance = balances[loan_key]
+        if started and opening_balance > 0 and next_period != skip_periods:
+            raise ValueError(
+                f"Mortgage entries of '{account_name}' must follow each other: one stops after {next_period - 1} periods, "
+                f"the next one skips {skip_periods - 1}."
+            )
+    else:
+        schedule = loan.schedule()
+        opening_balance = float(schedule[skip_periods - 1].balance) if skip_periods <= len(schedule) else 0
     balance = opening_balance
+    repayments = {}  # the extra payments, limited to what is owed
+
+    def repay(owed, until):
+        for day, amount in extra_payments.items():
+            if day < until and day not in repayments:
+                repayments[day] = min(amount, owed)
+                owed = round(owed - repayments[day], 2)
+        return owed
+
     dates, payments, interests = [], [], []
     for i in range(skip_periods, last_period):
         if balance <= 0:  # paid off
             break
-        date, next_date = start_date + relativedelta(months=i), start_date + relativedelta(months=i + 1)
+        date = start_date + relativedelta(months=i)
         charged = round(balance * interest / 12, 2)
-        paid = min(float(loan.monthly_payment) + overpayment, balance + charged)
-        repaid = sum(amount for day, amount in extra_payments.items() if date <= day < next_date)
-        balance = round(balance + charged - paid - repaid, 2)
+        paid = round(min(float(loan.monthly_payment) + overpayment, balance + charged), 2)
+        balance = repay(round(balance + charged - paid, 2), start_date + relativedelta(months=i + 1))
         dates.append(date)
         payments.append(paid + escrow)
         interests.append(-charged)
-    balances[(account_name, start_date, last_period)] = balance
+    if started:
+        balances[loan_key] = (last_period, balance)
+    repay(balance, datetime.max)  # those of a month that is not counted yet
+    repayments = {day: amount for day, amount in repayments.items() if amount > 0}
 
     if payments_per_month > 1:
         dates = [x for y in [[d, d + relativedelta(weeks=2)] for d in dates] for x in y]
@@ -132,11 +157,11 @@ def get_cashflows(data, balances=None):
     df_payment["AccountType"] = "mortgage"
 
     df_extra = pd.DataFrame(columns=["Date", "Account", "Currency", "Amount", "Subcategory", "Memo", "AccountType"])
-    if extra_payments:
-        df_extra.Date = list(extra_payments)
+    if repayments:
+        df_extra.Date = list(repayments)
         df_extra.Account = account_name
         df_extra.Currency = currency
-        df_extra.Amount = [float(amount) for amount in extra_payments.values()]
+        df_extra.Amount = list(repayments.values())
         df_extra.Subcategory = "Payments"
         df_extra.Memo = "Loan Payment"
         df_extra["AccountType"] = "mortgage"
