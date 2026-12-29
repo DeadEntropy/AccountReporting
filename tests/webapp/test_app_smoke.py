@@ -131,6 +131,12 @@ def test_every_callback_renders(dashboard, year):
             callbacks["update_capital"](cell, None, rows, year)
 
 
+def test_the_tablet_page_is_served_next_to_the_dashboard(dashboard):
+    client = dashboard[0].server.test_client()
+    assert "/tablet/data" in client.get("/tablet").text  # not the page of Dash, which answers any other path
+    assert "/tablet/data" not in client.get("/").text
+
+
 def test_period_selection(dashboard):
     _, callbacks = dashboard
     update = callbacks["update_period"]

@@ -33,6 +33,7 @@ yahoo finance / files   ──> bkanalysis MarketManager      ──> data_marke
 - `period.py` — the period selected: its dates, its label, and the earlier period it is compared with.
 - `tabs.py` — layout of the content of each tab.
 - `layouts/` — title, data-status line, control panel and tab container layout.
+- `budget.py`, `tablet.py`, `tablet.html` — the page for a wall tablet at `/tablet` (see "Tablet page" below).
 - `defaults.py` — display settings: first year and presets of the period selector, default category, which salary class to use.
 - `salary_settings.py` — reads the salary settings (which payroll labels belong to which employer) from the `[Salary]` section of `config.ini`; they are personal, so they are never in the code.
 - `config.ini` — the `bkanalysis` configuration (account formats, mappings, market sources) and the dashboard's `[Salary]` section: the data root's, mounted at runtime, never in the image.
@@ -84,6 +85,43 @@ was, offers to reload the page (checked every 2 minutes).
 
 A reload costs a few seconds of CPU and, briefly, the memory of two copies of the data.
 
+### Tablet page
+
+`/tablet` is a light page for a wall tablet (made for 1280×800, either way up), without the dashboard's menus: what is
+left of the month's budget, the saving rate (the dashboard's own), and a few categories. It asks for new figures every
+5 minutes (`/tablet/data`, JSON) and keeps the last ones if the dashboard doesn't answer.
+
+The budget is personal, so it is a JSON file outside the repo: `BUDGET_PATH`, default `/budget/budget.json`, read at each
+request. Without it the page says so and the dashboard works as usual. What the page uses:
+
+```json
+{
+  "year": 2031,
+  "target": {"saving_rate": 0.2, "lowest_rate": 0.1},
+  "rates_to_usd": {"USD": 1},
+  "categories": [
+    {"name": "Insurance", "yearly": 1200, "match": ["Car|Other|INSUR"]},
+    {"name": "Groceries", "yearly": 2400, "match": ["Food|Grocery"]},
+    {"name": "Fun", "yearly": 1200, "months": [1, 1, 1, 1, 1, 1, 2, 2, 1, 1, 1, 1], "match": ["Entertainment|*"]},
+    {"name": "Holidays", "yearly": 3600, "match": ["Travel|*"]},
+    {"name": "Rest", "yearly": 600, "match": ["*"]}
+  ],
+  "screen": {
+    "bills": ["Insurance"],
+    "month": [{"category": "Fun", "label": "Going out"}, {"category": "Groceries", "set_aside": true}],
+    "year": [{"category": "Holidays"}]
+  }
+}
+```
+
+- `match`: `FullType|FullSubType`, with a word of the memo as a third part if needed, `FullType|*`, or `*` for all the rest.
+  `months`: when it falls (12 weights; the same every month without it).
+- The month's budget covers every category, in three parts: already spent, guaranteed but still to come, and what is left.
+- `screen.bills` are set aside at 1/12 of their year, whenever they are really paid. Lines with `set_aside` are too, but
+  going over their budget lowers what is left.
+- The other lines of `screen.month`: what goes over is taken off that category's later months; what isn't spent is saved.
+- A refund counts in the month of its purchase (same shop and category, up to 120 days before).
+
 ## Running with Docker
 
 The image `deadentropy/account_reporting_ui` is built from the repo root with `Dockerfile.webapp` (see `BUILD_HELP`). It holds code only: mount the config and the data, read-only.
@@ -94,6 +132,8 @@ docker run -p 127.0.0.1:8050:8050 --read-only --tmpfs /tmp \
   -v /path/to/root/config:/finance/config:ro -v /path/to/root/output:/finance/output:ro account_reporting_ui
 ```
 
+For the tablet page, add `-v /path/to/budget/folder:/budget:ro`.
+
 `BK_DATA_ROOT=/finance` and `DATA_PATH=/finance/output` are the image's defaults. Set `TZ` (e.g.
 `-e TZ=America/New_York`) for the build time to show in local time. The dashboard has no
 authentication: publish the port on loopback as above, or behind an authenticating reverse proxy, never on all
@@ -101,7 +141,7 @@ interfaces.
 
 ## Tests
 
-In `tests/webapp/` (see `TESTING.md`): `test_app_smoke.py` builds the app over synthetic data and runs every callback; `test_callbacks.py` covers the date and category helpers; `test_data_source.py` the reload of new data and the data-status line. `test_core.py` and `test_salary.py` are marked `integration`: they read the real data and are skipped without it (CI):
+In `tests/webapp/` (see `TESTING.md`): `test_app_smoke.py` builds the app over synthetic data and runs every callback; `test_callbacks.py` covers the date and category helpers; `test_data_source.py` the reload of new data and the data-status line; `test_tablet.py` the tablet page. `test_core.py` and `test_salary.py` are marked `integration`: they read the real data and are skipped without it (CI):
 
 ```bash
 BK_DATA_ROOT=/path/to/root DATA_PATH=/path/to/root/output pytest tests/webapp

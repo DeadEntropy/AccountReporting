@@ -15,6 +15,7 @@ from bkwebapp.layouts.data_status import get_data_status
 from bkwebapp.layouts.tabs_container import get_tabs
 from bkwebapp.layouts.title import TITLE, get_title
 from bkwebapp.period import resolve_period
+from bkwebapp.tablet import register_tablet
 from bkwebapp import defaults, salary_settings
 
 # Read at startup rather than hardcoded: a module-level False makes every branch below dead code,
@@ -87,6 +88,7 @@ def create_app(watch: bool = False):
     app.layout = serve_layout
 
     callbacks = register_callbacks(app, source, settings)
+    register_tablet(app.server, source)
     if watch:
         interval = float(os.getenv("DATA_CHECK_SECONDS", str(CHECK_SECONDS)))
         if interval > 0:

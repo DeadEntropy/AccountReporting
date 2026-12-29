@@ -10,6 +10,7 @@ setup(
     version="0.3",
     description="A module to aggregate and analyse bank accounts",
     packages=find_packages(),
+    package_data={"bkwebapp": ["tablet.html"]},
     url="https://github.com/DeadEntropy/AccountReporting",
     install_requires=[
         "pandas>=3.0",
