@@ -24,7 +24,7 @@ def get_figures(source: DataSource, today: dt.date) -> dict:
     plan = budget.load_plan(get_budget_path())
     snapshot = source.current
     figures = budget.get_month(snapshot.transformation_manager.data_manager.transactions, plan, today)
-    rate = snapshot.figure_manager.get_saving_ratio(today.year)  # the dashboard's own, without the bonus
+    rate = snapshot.figure_manager.get_saving_ratio(today.year, include_bonus=False)  # the dashboard's own
     target = plan["target"]
     figures["saving_rate"] = {
         "value": rate if math.isfinite(rate) else None,  # no salary yet this year

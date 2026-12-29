@@ -51,17 +51,17 @@ def _categorise(plan: dict):
 
     def find(full_type, sub_type, memo):
         for rule_type, rule_sub_type, word, name in with_memo:
-            if (rule_type, rule_sub_type) == (full_type, sub_type) and word in memo.upper():
+            if (rule_type, rule_sub_type) == (full_type, sub_type) and word.upper() in memo.upper():
                 return name
         return exact.get((full_type, sub_type)) or whole_type.get(full_type) or rest
 
     return find
 
 
-def get_spending(transactions: pd.DataFrame, plan: dict, year: int) -> pd.DataFrame:
-    """The year's spending: Date, Category, MemoMapped, Value (reporting currency, spending positive)."""
+def get_spending(transactions: pd.DataFrame, plan: dict, start: dt.date) -> pd.DataFrame:
+    """The spending from `start` on: Date, Category, MemoMapped, Value (reporting currency, spending positive)."""
     rates = plan["rates_to_usd"]
-    df = transactions[(transactions.Date.dt.year == year) & transactions.Asset.isin(rates)]
+    df = transactions[(transactions.Date >= pd.Timestamp(start)) & transactions.Asset.isin(rates)]
     df = df[~df.FullMasterType.fillna("").str.strip().isin(NOT_SPENDING)]
     find = _categorise(plan)
     text = {column: df[column].fillna("").astype(str).str.strip() for column in ("FullType", "FullSubType", "MemoMapped")}
@@ -110,7 +110,10 @@ def get_month(transactions: pd.DataFrame, plan: dict, today: dt.date) -> dict:
     - Lines with `set_aside` (groceries...) are set aside too, but what goes over their budget counts.
     - The other lines follow `allowance`. The remaining categories have the plan's budget of the month."""
     month, screen = today.month, plan["screen"]
-    spending = refunds_to_purchase(get_spending(transactions, plan, today.year))
+    # from before the year, so that a January refund finds its December purchase, and counts there
+    start = dt.date(today.year, 1, 1) - dt.timedelta(days=REFUND_DAYS)
+    spending = refunds_to_purchase(get_spending(transactions, plan, start))
+    spending = spending[spending.Date.dt.year == today.year]
     by_month = spending.pivot_table(index="Category", columns=spending.Date.dt.month, values="Value", aggfunc="sum")
     by_month = by_month.reindex(columns=range(1, 13)).fillna(0.0)
     spent = {c["name"]: by_month.loc[c["name"]].tolist() if c["name"] in by_month.index else [0.0] * 12

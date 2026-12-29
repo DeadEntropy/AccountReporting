@@ -17,7 +17,7 @@ PLAN = {
     "target": {"saving_rate": 0.2, "lowest_rate": 0.1},
     "rates_to_usd": {"USD": 1, "GBP": 2},
     "categories": [
-        {"name": "Insurance", "yearly": 1200, "months": [0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0], "match": ["Car|Other|INSUR"]},
+        {"name": "Insurance", "yearly": 1200, "months": [0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0], "match": ["Car|Other|insur"]},
         {"name": "Car", "yearly": 600, "match": ["Car|*"]},
         {"name": "Food", "yearly": 2400, "match": ["Food|Grocery"]},
         {"name": "Fun", "yearly": 1200, "match": ["Entertainment|Cultural"]},
@@ -50,7 +50,7 @@ def test_the_most_precise_rule_wins():
         ("2031-05-01", -40, "Food", "Grocery", "SHOP", "GBP", "Living"),
         ("2031-05-01", 99, "Salary", "Salary", "PAY", "USD", "Income"),
         ("2030-05-01", -50, "Food", "Grocery", "SHOP"),
-    ), PLAN, 2031)
+    ), PLAN, dt.date(2031, 1, 1))
     assert list(zip(spending.Category, spending.Value)) == [("Insurance", 10), ("Car", 20), ("Rest", 30), ("Food", 80)]
 
 
@@ -62,7 +62,7 @@ def test_allowance_takes_off_what_went_over_and_not_what_was_saved():
 
 def test_refund_goes_back_to_the_purchase():
     def dates(*rows):
-        spending = budget.get_spending(_transactions(*rows), PLAN, 2031)
+        spending = budget.get_spending(_transactions(*rows), PLAN, dt.date(2031, 1, 1))
         return budget.refunds_to_purchase(spending).Date.dt.strftime("%m-%d").tolist()
 
     bought = ("2031-03-10", -80, "Entertainment", "Cultural", "SHOP")
@@ -70,6 +70,15 @@ def test_refund_goes_back_to_the_purchase():
     assert dates(bought, ("2031-04-05", 81, "Entertainment", "Cultural", "SHOP")) == ["03-10", "04-05"]  # too large
     assert dates(bought, ("2031-04-05", 80, "Entertainment", "Cultural", "OTHER")) == ["03-10", "04-05"]
     assert dates(bought, ("2031-09-05", 80, "Entertainment", "Cultural", "SHOP")) == ["03-10", "09-05"]  # too old
+
+
+def test_a_january_refund_of_a_december_purchase_stays_in_december():
+    month = _month(
+        ("2030-12-20", -80, "Entertainment", "Cultural", "SHOP"),
+        ("2031-01-10", 80, "Entertainment", "Cultural", "SHOP"),
+        day=dt.date(2031, 1, 15),
+    )
+    assert month["spent"] == 0 and month["left"] == month["flexible"]
 
 
 def test_month_without_spending_keeps_bills_and_food_aside():
@@ -123,7 +132,7 @@ def client(tmp_path, monkeypatch):
     transactions = _transactions((dt.date.today().isoformat(), -1, "Food", "Grocery", "SHOP"))
     snapshot = SimpleNamespace(
         transformation_manager=SimpleNamespace(data_manager=SimpleNamespace(transactions=transactions)),
-        figure_manager=SimpleNamespace(get_saving_ratio=lambda year: float("nan")),
+        figure_manager=SimpleNamespace(get_saving_ratio=lambda year, include_bonus: float("nan")),
     )
     monkeypatch.setenv("BUDGET_PATH", str(tmp_path / "budget.json"))
     server = Flask(__name__)

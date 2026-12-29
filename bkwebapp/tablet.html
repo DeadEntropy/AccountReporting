@@ -114,7 +114,7 @@ function draw(d) {
 let shown = false;
 async function refresh() {
   try {
-    const response = await fetch('/tablet/data', {cache: 'no-store'}), data = await response.json();
+    const response = await fetch('/tablet/data', {cache: 'no-store', signal: AbortSignal.timeout(60000)}), data = await response.json();
     if (!response.ok) throw new Error(data.error);
     draw(data);
     shown = true;
@@ -123,9 +123,9 @@ async function refresh() {
     if (shown) document.getElementById('date').textContent = 'Not updated: the dashboard does not answer';
     else app.innerHTML = `<div class="message">The budget is not available.<br><small>${esc(error.message)}</small></div>`;
   }
+  setTimeout(refresh, REFRESH_MS);  // after the answer: never two requests at once
 }
 refresh();
-setInterval(refresh, REFRESH_MS);
 </script>
 </body>
 </html>
