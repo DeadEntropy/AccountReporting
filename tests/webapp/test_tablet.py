@@ -81,6 +81,14 @@ def test_refund_goes_back_to_the_purchase():
     assert dates(bought, ("2031-04-10", -60, "Entertainment", "Cultural", "SHOP"),
                  ("2031-05-05", 50, "Entertainment", "Cultural", "SHOP"),
                  ("2031-05-06", 50, "Entertainment", "Cultural", "SHOP")) == ["03-10", "04-10", "04-10", "03-10"]
+    # no shop's name: nothing says that it is the same shop
+    assert dates(("2031-03-10", -80, "Unknown", None, None), ("2031-04-05", 80, "Unknown", None, None)) == ["03-10", "04-05"]
+
+
+def test_transactions_after_today_do_not_count_yet():
+    bought = ("2031-05-05", -80, "Entertainment", "Cultural", "SHOP")
+    month = _month(bought, ("2031-06-05", 80, "Entertainment", "Cultural", "SHOP"))
+    assert month["spent"] == 80 and month["data_to"] == "5 May 2031"
 
 
 def test_a_january_refund_of_a_december_purchase_stays_in_december():
@@ -129,6 +137,7 @@ def test_overspending_lowers_the_later_months_of_a_line_but_not_below_zero():
     (lambda plan: plan["screen"]["bills"].append("Nothing"), "Nothing"),
     (lambda plan: plan["screen"]["bills"].append("Fun"), "twice"),
     (lambda plan: plan["categories"].pop(), "all the rest"),
+    (lambda plan: plan["categories"].append(plan["categories"][0]), "used twice"),
 ])
 def test_mistakes_in_the_plan_are_reported(tmp_path, change, message):
     plan = copy.deepcopy(PLAN)

@@ -17,6 +17,8 @@ def load_plan(path: str) -> dict:
     with open(path, encoding="utf-8") as file:
         plan = json.load(file)
     names = {c["name"] for c in plan["categories"]}
+    if len(names) != len(plan["categories"]):
+        raise ValueError("categories: a name is used twice")
     screen = plan["screen"]
     shown = [*screen["bills"], *(line["category"] for line in [*screen["month"], *screen["year"]])]
     if unknown := sorted(set(shown) - names):
@@ -76,11 +78,12 @@ def get_spending(transactions: pd.DataFrame, plan: dict, start: dt.date) -> pd.D
 
 def refunds_to_purchase(spending: pd.DataFrame) -> pd.DataFrame:
     """Date each refund like its purchase: the latest one at the same shop, in the same category, of which at least
-    that much isn't refunded yet. Without one, the refund stays at its own date."""
+    that much isn't refunded yet. Without one, or without a shop's name, the refund stays at its own date."""
     spending = spending.copy()
     dates = spending.Date.copy()
     refundable = spending.Value.copy()
-    for index, refund in spending[spending.Value < 0].sort_values("Date", kind="stable").iterrows():
+    refunds = spending[(spending.Value < 0) & (spending.MemoMapped != "")].sort_values("Date", kind="stable")
+    for index, refund in refunds.iterrows():
         purchases = spending[
             (spending.MemoMapped == refund.MemoMapped) & (spending.Category == refund.Category)
             & (spending.Value > 0) & (refundable >= -refund.Value - 0.01)
@@ -117,6 +120,7 @@ def get_month(transactions: pd.DataFrame, plan: dict, today: dt.date) -> dict:
     - Lines with `set_aside` (groceries...) are set aside too, but what goes over their budget counts.
     - The other lines follow `allowance`. The remaining categories have the plan's budget of the month."""
     month, screen = today.month, plan["screen"]
+    transactions = transactions[transactions.Date < pd.Timestamp(today) + pd.Timedelta(days=1)]  # none from the future
     # from before the year, so that a January refund finds its December purchase, and counts there
     start = dt.date(today.year, 1, 1) - dt.timedelta(days=REFUND_DAYS)
     spending = refunds_to_purchase(get_spending(transactions, plan, start))
