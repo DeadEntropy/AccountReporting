@@ -57,7 +57,14 @@ def test_the_most_precise_rule_wins():
 def test_allowance_takes_off_what_went_over_and_not_what_was_saved():
     assert budget.allowance([100] * 12, [0] * 12, 3) == 100  # two cheap months: saved, not carried over
     assert budget.allowance([100] * 12, [210] + [0] * 11, 2) == pytest.approx(90)  # 110 over, on 11 months
-    assert budget.allowance([100] * 12, [1300] + [0] * 11, 12) < 0
+    assert budget.allowance([100] * 12, [1300] + [0] * 11, 12) == 0
+
+
+def test_allowance_of_a_seasonal_budget_stays_within_the_year():
+    # 100 over in January: February has nothing to give, so March gives it all
+    assert budget.allowance([100, 0, 1100] + [0] * 9, [200] + [0] * 11, 3) == pytest.approx(1000)
+    # 110 over: 5 from February, which has no more, and the rest from the ten other months
+    assert budget.allowance([100, 5] + [100] * 10, [210] + [0] * 11, 3) == pytest.approx(89.5)
 
 
 def test_refund_goes_back_to_the_purchase():
@@ -70,6 +77,10 @@ def test_refund_goes_back_to_the_purchase():
     assert dates(bought, ("2031-04-05", 81, "Entertainment", "Cultural", "SHOP")) == ["03-10", "04-05"]  # too large
     assert dates(bought, ("2031-04-05", 80, "Entertainment", "Cultural", "OTHER")) == ["03-10", "04-05"]
     assert dates(bought, ("2031-09-05", 80, "Entertainment", "Cultural", "SHOP")) == ["03-10", "09-05"]  # too old
+    # two refunds of 50: the purchase of 60 can only take one
+    assert dates(bought, ("2031-04-10", -60, "Entertainment", "Cultural", "SHOP"),
+                 ("2031-05-05", 50, "Entertainment", "Cultural", "SHOP"),
+                 ("2031-05-06", 50, "Entertainment", "Cultural", "SHOP")) == ["03-10", "04-10", "04-10", "03-10"]
 
 
 def test_a_january_refund_of_a_december_purchase_stays_in_december():

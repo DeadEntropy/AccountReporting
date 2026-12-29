@@ -75,31 +75,38 @@ def get_spending(transactions: pd.DataFrame, plan: dict, start: dt.date) -> pd.D
 
 
 def refunds_to_purchase(spending: pd.DataFrame) -> pd.DataFrame:
-    """Date each refund like its purchase: the latest one at the same shop, in the same category, at least as large.
-    Without one, the refund stays at its own date."""
+    """Date each refund like its purchase: the latest one at the same shop, in the same category, of which at least
+    that much isn't refunded yet. Without one, the refund stays at its own date."""
     spending = spending.copy()
     dates = spending.Date.copy()
-    for index, refund in spending[spending.Value < 0].iterrows():
+    refundable = spending.Value.copy()
+    for index, refund in spending[spending.Value < 0].sort_values("Date", kind="stable").iterrows():
         purchases = spending[
             (spending.MemoMapped == refund.MemoMapped) & (spending.Category == refund.Category)
-            & (spending.Value >= -refund.Value - 0.01)
+            & (spending.Value > 0) & (refundable >= -refund.Value - 0.01)
             & spending.Date.between(refund.Date - pd.Timedelta(days=REFUND_DAYS), refund.Date)
         ]
         if len(purchases):
-            dates[index] = purchases.Date.max()
+            purchase = purchases.Date.idxmax()
+            dates[index] = spending.Date[purchase]
+            refundable[purchase] += refund.Value
     spending["Date"] = dates
     return spending
 
 
 def allowance(budgets: list, spent: list, month: int) -> float:
     """What a category may spend in `month` (1 to 12): what went over in an earlier month is taken off the months
-    after it, evenly. What wasn't spent is saved, not carried over. Negative: the year's budget is already used up."""
-    taken = 0.0
+    after it, evenly; a month with less than its share gives all it has, and the others the rest. What wasn't spent
+    is saved, not carried over. 0: the year's budget is already used up."""
+    allowed = list(budgets)
     for i in range(month - 1):
-        over = spent[i] - (budgets[i] - taken)
-        if over > 0:
-            taken += over / (11 - i)
-    return budgets[month - 1] - taken
+        over = max(spent[i] - allowed[i], 0.0)
+        later = sorted(range(i + 1, 12), key=lambda m: allowed[m])  # the smallest first: their shortfall is shared
+        for position, m in enumerate(later):
+            cut = min(over / (len(later) - position), allowed[m])
+            allowed[m] -= cut
+            over -= cut
+    return allowed[month - 1]
 
 
 def get_month(transactions: pd.DataFrame, plan: dict, today: dt.date) -> dict:
@@ -141,7 +148,7 @@ def get_month(transactions: pd.DataFrame, plan: dict, today: dt.date) -> dict:
             set_aside += budget
             to_come += max(budget - value, 0.0)
         else:
-            budget = max(allowance(budgets[name], spent[name], month), 0.0)
+            budget = allowance(budgets[name], spent[name], month)
             flexible += budget
         total_spent += value
         lines.append(line(entry, budget, value, **year_of(name)))
