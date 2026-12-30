@@ -7,6 +7,7 @@ import logging
 import pandas as pd
 import pytest
 
+from bkanalysis.config import config_helper
 from bkanalysis.managers.market_manager import MarketManager
 from bkfeed import build, cli, raw_files_handler, refresh, scheduler
 from bkfeed import config as bkconfig
@@ -104,6 +105,32 @@ class TestBuild:
         assert dict(zip(added.MemoMapped, added.Quantity)) == {"AMAZON": 30, "AMAZON - TOYS": -20, "AMAZON - OTHER": -10}
         listed = pd.read_csv(settings.data_path / build.UNMAPPED_ITEMS_FILE)
         assert list(listed.columns) == ["Asin", "Item", "AmazonCategory"] and list(listed.Asin) == ["A2"]
+
+    def test_the_rows_of_the_amazon_split_never_change_date(self, settings, lake_config, tmp_path):
+        """A purchase and its refund, in a category of a type looked at for transfers."""
+        (tmp_path / "Lake" / "amazon.csv").write_text(
+            STATEMENT_HEADER + " ,01/10/2026,Bank A Credit 1234,-10.0,Card,AMAZON\n"
+            + " ,05/10/2026,Bank A Credit 1234,10.0,Card,AMAZON\n", encoding="utf-8")
+        folder = tmp_path / "amazon" / "alice"
+        folder.mkdir(parents=True)
+        (folder / "payments.json").write_text(json.dumps({"payments": [
+            {"date": date, "amount": amount, "last4": "1234", "orders": ["1"]}
+            for date, amount in (("2026-10-01", -10.0), ("2026-10-05", 10.0))]}))
+        item = {"asin": "A1", "title": "Thing", "price": 10.0, "quantity": 1}
+        (folder / "orders.json").write_text(json.dumps({"orders": {"1": {"items": [item], "shipments": []}}}))
+        (tmp_path / "items.csv").write_text("Asin,Item,AmazonCategory\nA1,Thing,Toys\n")
+        for key, row in (("path_map_type", {"Memo Mapped": "AMAZON - TOYS", "Type": "O", "SubType": ""}),
+                         ("path_map_full_type", {"Type": "O", "FullType": "Others", "MasterType": "X"})):
+            table = pd.read_csv(config_helper.get_path(lake_config["Mapping"], key))
+            pd.concat([table, pd.DataFrame([row])]).to_csv(tmp_path / f"{key}.csv", index=False)
+            lake_config["Mapping"][key] = str(tmp_path / f"{key}.csv")
+        lake_config["Amazon"] = {"folder": str(tmp_path / "amazon"), "path_map_item": str(tmp_path / "items.csv"),
+                                 "account_name": "Amazon", "account_type": "current"}
+        build.build(settings, lake_config)
+        df = pd.read_csv(settings.data_path / "data_manager.csv")
+        added = df[df.Account == "Amazon"]
+        assert set(added.FullType.dropna()) >= {"Others"} and len(added) == 4
+        assert added.groupby("Date").Quantity.sum().to_dict() == {"2026-10-01": 0, "2026-10-05": 0}
 
     def test_holds_the_fetch_lock_from_reading_to_the_last_write(self, settings, lake_config, monkeypatch):
         from bkanalysis.managers.data_manager import DataManager

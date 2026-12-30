@@ -34,6 +34,7 @@ from bkanalysis.config import config_helper as ch
 SECTION = "Amazon"
 MEMO = "AMAZON"  # MemoMapped of the charges to split
 OTHER = "OTHER"
+SOURCE = "amazon"  # SourceFile of the rows added
 CURRENCY = "USD"
 MAX_DAYS = 7  # between the date Amazon gives and the bank's
 MAX_TAX = 0.10  # what a charge may be above its items' prices
@@ -62,25 +63,25 @@ def add_rows(df: pd.DataFrame, config) -> tuple[pd.DataFrame, pd.DataFrame]:
         return df, unmapped
     if unknown:
         log.warning("%d Amazon product(s) need a category in the item mapping", len(unknown))
-        unmapped = pd.DataFrame([(asin, title, "") for asin, title in sorted(unknown.items())], columns=ITEM_COLUMNS)
+        unmapped = pd.DataFrame([(*product, "") for product in sorted(unknown)], columns=ITEM_COLUMNS)
     if not rows:
         return df, unmapped
     added = pd.DataFrame(rows, columns=df.columns).astype(df.dtypes.to_dict())
-    added = added.assign(**account, Subcategory="Amazon", SourceFile="amazon")
+    added = added.assign(**account, Subcategory="Amazon", SourceFile=SOURCE)
     return pd.concat([df, added], ignore_index=True), unmapped
 
 
-def _split_rows(df: pd.DataFrame, payments: list[dict], orders: dict, categories: dict) -> tuple[list[dict], dict]:
-    """The rows to add, and {asin: title} of the products bought that have no category."""
+def _split_rows(df: pd.DataFrame, payments: list[dict], orders: dict, categories: dict) -> tuple[list[dict], set]:
+    """The rows to add, and the (asin, title) of the products bought that have no category."""
     charges = df[(df["MemoMapped"] == MEMO) & (df["Currency"] == CURRENCY)]
-    rows, unknown = [], {}
+    rows, unknown = [], set()
     for label, payment in match(charges, payments).items():
         bought = [orders.get(number) or {} for number in payment["orders"]]
         if not bought or not all(order.get("items") for order in bought):  # what an order held is needed for all of them
             continue
         items = [item for order in bought for item in order["items"]]
         shipments = [shipment for order in bought for shipment in order.get("shipments", [])]
-        unknown.update({item["asin"]: item["title"] for item in items if item["asin"] not in categories})
+        unknown.update((item["asin"] or "", item["title"] or "") for item in items if item["asin"] not in categories)
         charge = charges.loc[label]
         cents = round(charge["Amount"] * 100)
         rows.append({**charge, "Amount": -cents / 100})

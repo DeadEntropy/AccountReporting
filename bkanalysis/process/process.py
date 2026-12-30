@@ -401,7 +401,10 @@ class Process:
         df.Amount = df.Amount.astype(float)
         df_out = self.extend(df, ignore_overrides)
         if remove_offsetting:
-            df_out = self.remove_offsetting(df_out, iat_value_col="Amount", adjust_dates=True)
+            # The rows of the Amazon split aren't transfers: matched, they could move to another date than their charge.
+            generated = df_out["SourceFile"] == amazon_split.SOURCE
+            matched = self.remove_offsetting(df_out[~generated].copy(), iat_value_col="Amount", adjust_dates=True)
+            df_out = pd.concat([matched, df_out[generated]]) if generated.any() else matched
         return df_out
 
     def unmapped_report(self, df):

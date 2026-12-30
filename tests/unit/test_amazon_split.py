@@ -71,6 +71,13 @@ def test_an_unknown_product_is_other(config, caplog):
     assert "1 Amazon product(s)" in caplog.text and "NEW" not in caplog.text
 
 
+def test_products_without_a_number_are_all_listed(config):
+    order = {"items": [item("NEW", 1.0), {**item(None, 2.0), "title": "b"}, {**item(None, 3.0), "title": "a"}]}
+    df = frame(("2026-03-05", -6.0, "AMAZON"))
+    _, unmapped = az.add_rows(df, config([("2026-03-05", -6.0, "0000", "1")], {"1": order}))
+    assert unmapped.values.tolist() == [["", "a", ""], ["", "b", ""], ["NEW", "NEW", ""]]
+
+
 def test_missing_or_damaged_files_leave_the_charges(config, tmp_path, caplog):
     df = frame(("2026-03-05", -10.0, "AMAZON"))
     settings = config([("2026-03-05", -10.0, "0000", "1")], {})
