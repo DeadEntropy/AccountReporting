@@ -224,6 +224,23 @@ class TestFigureManager:
         points = dict(zip(bars.customdata, bars.x))
         assert math.isclose(points["<b>Food</b>"], -1.2) and math.isclose(points["Other"], -1.2)
 
+    def test_categories_list_a_sub_type_with_a_single_memo(self, config):
+        """A SubType whose payments all have the same memo used to be left out, whatever its size."""
+        rows = [
+            ("2023-03-01", -5000.0, "USD", "Shopping", "Marketplace", "Living Costs"),
+            ("2023-03-02", -2000.0, "USD", "Shopping", "Clothes", "Living Costs"),
+            ("2023-03-03", -3000.0, "USD", "Rent", "Rent", "Living Costs"),
+            ("2023-03-04", -100.0, "USD", "Shopping", "Toys", "Living Costs"),  # below the threshold
+            ("2023-03-05", -9000.0, "USD", "Transfer", "Transfer", "Intra-Account Transfers"),
+        ]
+        tm = _build_figure_manager(config, rows).transformation_manager
+        assert set(tm.data_manager.transactions.MemoMapped) == {"MEMO"}
+        # Rent has a single SubType: listed once, as a SubType
+        expected = ["Type: Shopping", "SubType: Marketplace", "SubType: Rent", "SubType: Clothes"]
+        dates = [datetime(2023, 1, 1), datetime(2023, 12, 31)]
+        assert list(tm.get_all_categories(dates, 1000)) == expected
+        assert list(tm.get_all_categories(dates, 10000)) == []
+
     def test_unmatched_transfers_are_those_that_make_the_imbalance(self, config):
         transfer = ("Transfer", "Transfer", "Intra-Account Transfers")
         fm = _build_figure_manager(
