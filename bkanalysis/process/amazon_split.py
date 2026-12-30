@@ -55,17 +55,31 @@ def add_rows(df: pd.DataFrame, config) -> tuple[pd.DataFrame, pd.DataFrame]:
     try:
         payments, orders = load_purchases(Path(ch.get_path(section, "folder")))
         categories = load_categories(ch.get_path(section, "path_map_item"))
+        rows, unknown = _split_rows(df, payments, orders, categories)
+        account = {"Account": section["account_name"], "AccountType": section["account_type"]}
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         log.warning("Amazon charges not split: %s", type(exc).__name__)
         return df, unmapped
+    if unknown:
+        log.warning("%d Amazon product(s) need a category in the item mapping", len(unknown))
+        unmapped = pd.DataFrame([(asin, title, "") for asin, title in sorted(unknown.items())], columns=ITEM_COLUMNS)
+    if not rows:
+        return df, unmapped
+    added = pd.DataFrame(rows, columns=df.columns).astype(df.dtypes.to_dict())
+    added = added.assign(**account, Subcategory="Amazon", SourceFile="amazon")
+    return pd.concat([df, added], ignore_index=True), unmapped
 
+
+def _split_rows(df: pd.DataFrame, payments: list[dict], orders: dict, categories: dict) -> tuple[list[dict], dict]:
+    """The rows to add, and {asin: title} of the products bought that have no category."""
     charges = df[(df["MemoMapped"] == MEMO) & (df["Currency"] == CURRENCY)]
     rows, unknown = [], {}
     for label, payment in match(charges, payments).items():
-        items = [item for number in payment["orders"] for item in orders.get(number, {}).get("items", [])]
-        if not items:
+        bought = [orders.get(number) or {} for number in payment["orders"]]
+        if not bought or not all(order.get("items") for order in bought):  # what an order held is needed for all of them
             continue
-        shipments = [s for number in payment["orders"] for s in orders.get(number, {}).get("shipments", [])]
+        items = [item for order in bought for item in order["items"]]
+        shipments = [shipment for order in bought for shipment in order.get("shipments", [])]
         unknown.update({item["asin"]: item["title"] for item in items if item["asin"] not in categories})
         charge = charges.loc[label]
         cents = round(charge["Amount"] * 100)
@@ -73,15 +87,7 @@ def add_rows(df: pd.DataFrame, config) -> tuple[pd.DataFrame, pd.DataFrame]:
         for category, part in split(cents, items, shipments, categories).items():
             name = f"{MEMO} - {category}"
             rows.append({**charge, "Amount": part / 100, "Memo": name, "MemoSimple": name, "MemoMapped": name})
-    if unknown:
-        log.warning("%d Amazon product(s) need a category in the item mapping", len(unknown))
-        unmapped = pd.DataFrame([(asin, title, "") for asin, title in sorted(unknown.items())], columns=ITEM_COLUMNS)
-    if not rows:
-        return df, unmapped
-    added = pd.DataFrame(rows, columns=df.columns).astype(df.dtypes.to_dict())
-    added["Account"], added["AccountType"] = section["account_name"], section["account_type"]
-    added["Subcategory"], added["SourceFile"] = "Amazon", "amazon"
-    return pd.concat([df, added], ignore_index=True), unmapped
+    return rows, unknown
 
 
 def load_purchases(folder: Path) -> tuple[list[dict], dict]:
@@ -101,7 +107,9 @@ def load_categories(path) -> dict[str, str]:
 
 
 def match(charges: pd.DataFrame, payments: list[dict]) -> dict:
-    """{label of a charge: its payment}: same amount, at most MAX_DAYS apart; the closest dates are paired first."""
+    """{label of a charge: its payment}: same amount, at most MAX_DAYS apart; the closest dates are paired first. The
+    payment's card digits aren't compared with the account: a second or replaced card, with other digits, posts to the
+    same account."""
     by_cents = {}
     for label, amount, date in zip(charges.index, charges["Amount"], pd.to_datetime(charges["Date"])):
         by_cents.setdefault(round(amount * 100), []).append((label, date))

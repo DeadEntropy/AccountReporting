@@ -83,8 +83,32 @@ def test_missing_or_damaged_files_leave_the_charges(config, tmp_path, caplog):
 
 def test_equal_amounts_go_to_the_closest_dates():
     charges = frame(("2026-03-08", -5.0, "AMAZON"), ("2026-03-03", -5.0, "AMAZON"))
-    payments = [{"date": "2026-03-02", "amount": -5.0, "id": "a"}, {"date": "2026-03-07", "amount": -5.0, "id": "b"}]
+    payments = [{"date": "2026-03-02", "amount": -5.0, "last4": "0000", "id": "a"},
+                {"date": "2026-03-07", "amount": -5.0, "last4": "0000", "id": "b"}]
     assert {k: v["id"] for k, v in az.match(charges, payments).items()} == {0: "b", 1: "a"}
+
+
+def test_a_second_card_on_the_same_account_matches():
+    charges = frame(("2026-11-04", -30.0, "AMAZON"))
+    charges["Account"] = "Card 1111"
+    payments = [{"date": "2026-11-03", "amount": -30.0, "last4": "2222"},
+                {"date": "2026-01-01", "amount": -1.0, "last4": "1111"}]
+    assert az.match(charges, payments) == {0: payments[0]}
+
+
+def test_a_payment_for_several_orders_needs_them_all(config, tmp_path):
+    settings = config([("2026-03-05", -10.0, "0000", "1")], {"1": {"items": [item("T1", 10.0)]}})
+    path = tmp_path / "amazon" / "alice" / "payments.json"
+    path.write_text(path.read_text().replace('["1"]', '["1", "2"]'))
+    df = frame(("2026-03-05", -10.0, "AMAZON"))
+    assert az.add_rows(df, settings)[0] is df
+
+
+@pytest.mark.parametrize("order", [{"items": 5}, {"items": [{"asin": "T1"}]}, {"items": ["x"]}])
+def test_a_malformed_order_leaves_the_charges(config, order, caplog):
+    df = frame(("2026-03-05", -10.0, "AMAZON"))
+    out, _ = az.add_rows(df, config([("2026-03-05", -10.0, "0000", "1")], {"1": order}))
+    assert out is df and "not split" in caplog.text
 
 
 @pytest.mark.parametrize("cents, shipments, expected", [
