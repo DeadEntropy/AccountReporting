@@ -106,15 +106,11 @@ class TransformationManager:
         df_ft = pd.DataFrame(df_ft.to_records()).rename({"FullType": "index", "Quantity": "size", "FullSubType": "count"}, axis=1)
         df_ft["index"] = [f"Type: {k}" for k in df_ft["index"]]
 
-        df_st = pd.pivot_table(
-            df,
-            index="FullSubType",
-            values=["Quantity", "MemoMapped"],
-            aggfunc={"Quantity": "sum", "MemoMapped": lambda x: len(x.unique())},
-        ).sort_values("Quantity")
+        # A Type with a single SubType is left out above, as it would repeat it; a SubType is listed however few memos it has.
+        df_st = pd.pivot_table(df, index="FullSubType", values=["Quantity"], aggfunc={"Quantity": "sum"})
         df_st["Quantity"] = df_st["Quantity"].apply(abs)
-        df_st = df_st[(df_st.Quantity > threshold) & (df_st.MemoMapped > 1)].sort_values("Quantity", ascending=False)
-        df_st = pd.DataFrame(df_st.to_records()).rename({"FullSubType": "index", "Quantity": "size", "MemoMapped": "count"}, axis=1)
+        df_st = df_st[df_st.Quantity > threshold].sort_values("Quantity", ascending=False)
+        df_st = pd.DataFrame(df_st.to_records()).rename({"FullSubType": "index", "Quantity": "size"}, axis=1)
         df_st["index"] = [f"SubType: {k}" for k in df_st["index"]]
 
         return pd.concat([df_ft, df_st])["index"]
