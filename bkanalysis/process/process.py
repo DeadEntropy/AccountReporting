@@ -8,6 +8,7 @@ import re
 import pandas as pd
 from bkanalysis.config import config_helper as ch
 from bkanalysis.file_io import write_csv_atomic
+from bkanalysis.process import amazon_split
 from bkanalysis.process.iat_identification import IatIdentification
 
 from bkanalysis.process.process_helper import (
@@ -70,6 +71,7 @@ class Process:
         # non-interactive mode: memos with no MemoMapping row, and mapped memos with no type
         self.unmapped_memos = set()
         self.untyped_memos = set()
+        self.unmapped_items = None  # Amazon products without a category (see amazon_split), after `extend`
 
         if config is None:
             self.config = configparser.ConfigParser()
@@ -368,6 +370,7 @@ class Process:
 
         memo_mapped = self.map_memo(df_out.MemoSimple)
         df_out.MemoMapped = memo_mapped
+        df_out, self.unmapped_items = amazon_split.add_rows(df_out, self.config)
 
         return self.extend_types(df_out, False, ignore_overrides)
 

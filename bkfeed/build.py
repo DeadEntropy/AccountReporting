@@ -36,6 +36,7 @@ from bkfeed.config import Settings
 
 OUTPUT_FILE = "data_manager.csv"
 UNMAPPED_FILE = "unmapped_memos.csv"
+UNMAPPED_ITEMS_FILE = "unmapped_amazon_items.csv"
 PRICES_FILE = "data_market.csv"  # + its side-car data_market_asset_map.csv (MarketManager.to_disk)
 STATUS_FILE = "status.json"  # replaced last: when it changes, a build's files are all in place
 REF_CURRENCY = "USD"  # the prices' currency: the dashboard's reference currency (REF_CURRENCY in its app.py)
@@ -123,6 +124,7 @@ def build(settings: Settings, bk_config: configparser.ConfigParser | None = None
 
     - The fetch lock is held from reading the raw files to the last write, so an older build can't replace the output
       of a newer one (a fetch arriving meanwhile is refused; the scheduler retries it).
+    - With an [Amazon] section, unmapped_amazon_items.csv: the products to add to the item mapping.
     - unmapped_memos.csv is written first and data_manager.csv last, each atomically: a failure at any point leaves
       data_manager.csv as it was (the list may then already be the new build's), except a failure to sync the folder
       after data_manager.csv was replaced: DatasetNotSyncedError.
@@ -153,6 +155,8 @@ def build(settings: Settings, bk_config: configparser.ConfigParser | None = None
         dm.load_data_from_disk()
         unmapped = dm.unmapped if dm.unmapped is not None else pd.DataFrame(columns=UNMAPPED_COLUMNS)
         write_csv_atomic(unmapped, str(unmapped_file), index=False)
+        if "Amazon" in bk_config:
+            write_csv_atomic(dm.unmapped_items, str(settings.data_path / UNMAPPED_ITEMS_FILE), index=False)
         try:
             dm.to_disk(str(output))
         except ReplacedNotSyncedError as exc:

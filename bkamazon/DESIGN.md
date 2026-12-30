@@ -1,8 +1,8 @@
 # bkamazon
 
 A card statement says `AMAZON MKTPL*...`: how much, not what. `bkamazon` pulls the purchase history of one or more
-Amazon accounts into files, once a day before the build, so that a later step can replace each Amazon charge by what
-was bought. This package only pulls; the build doesn't use the files yet.
+Amazon accounts into files, once a day before the build, so that the build can replace each Amazon charge by what
+was bought (`bkanalysis/process/amazon_split.py`). This package only pulls.
 
 - `client.py`: the only module that talks to Amazon (through the `amazon-orders` library, read-only).
 - `pull.py`: the pull and its rules. `store.py`: the files. `scheduler.py`: `serve`. `login.py`: the sign-in.

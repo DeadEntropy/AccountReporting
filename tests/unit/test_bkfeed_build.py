@@ -85,6 +85,26 @@ class TestBuild:
         build.build(settings, lake_config)
         assert pd.read_csv(settings.data_path / "unmapped_memos.csv").empty
 
+    def test_splits_amazon_charges_and_lists_the_products_without_a_category(self, settings, lake_config, tmp_path):
+        (tmp_path / "Lake" / "amazon.csv").write_text(
+            STATEMENT_HEADER + " ,01/10/2026,Bank A Credit 1234,-30.0,Card,AMAZON\n", encoding="utf-8")
+        folder = tmp_path / "amazon" / "alice"
+        folder.mkdir(parents=True)
+        (folder / "payments.json").write_text(json.dumps(
+            {"payments": [{"date": "2026-10-01", "amount": -30.0, "last4": "1234", "orders": ["1"]}]}))
+        items = [{"asin": "A1", "title": "Thing", "price": 20.0, "quantity": 1},
+                 {"asin": "A2", "title": "New thing", "price": 10.0, "quantity": 1}]
+        (folder / "orders.json").write_text(json.dumps({"orders": {"1": {"items": items, "shipments": []}}}))
+        (tmp_path / "items.csv").write_text("Asin,Item,AmazonCategory\nA1,Thing,Toys\n")
+        lake_config["Amazon"] = {"folder": str(tmp_path / "amazon"), "path_map_item": str(tmp_path / "items.csv"),
+                                 "account_name": "Amazon", "account_type": "current"}
+        build.build(settings, lake_config)
+        df = pd.read_csv(settings.data_path / "data_manager.csv")
+        added = df[df.Account == "Amazon"]
+        assert dict(zip(added.MemoMapped, added.Quantity)) == {"AMAZON": 30, "AMAZON - TOYS": -20, "AMAZON - OTHER": -10}
+        listed = pd.read_csv(settings.data_path / build.UNMAPPED_ITEMS_FILE)
+        assert list(listed.columns) == ["Asin", "Item", "AmazonCategory"] and list(listed.Asin) == ["A2"]
+
     def test_holds_the_fetch_lock_from_reading_to_the_last_write(self, settings, lake_config, monkeypatch):
         from bkanalysis.managers.data_manager import DataManager
 
