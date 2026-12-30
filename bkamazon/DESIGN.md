@@ -34,6 +34,10 @@ do anything on the account. So:
     docker build -f Dockerfile.amazon --target pull  -t account_reporting_amazon .
     docker build -f Dockerfile.amazon --target login -t account_reporting_amazon:login .
 
+    # once, before the first run: the containers run as uid 10001, and Docker would create a missing folder as root
+    sudo install -d -o 10001 -m 700 <sessions>      # on the server's own disk
+    mkdir <share>/amazon                            # writable by uid 10001 (on a network share: by its mount's user)
+
     docker run --rm -it --shm-size 1g -p 127.0.0.1:6080:6080 -v <sessions>:/sessions -v <config>:/app/config:ro \
         account_reporting_amazon:login login <account>
     docker run -d -v <sessions>:/sessions -v <config>:/app/config:ro -v <share>/amazon:/amazon account_reporting_amazon

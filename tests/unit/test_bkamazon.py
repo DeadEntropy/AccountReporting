@@ -123,6 +123,15 @@ class TestPull:
         assert fake.read == []
         assert stored(settings)[1]["unreadable"] == {"111-1": pull.MAX_ATTEMPTS}
 
+    def test_a_stored_order_whose_refresh_failed_is_read_again(self, settings):
+        bought = payment("2026-06-02", -9.0, "111-1")
+        run(settings, FakeClient([bought]))
+        listed = [bought, payment("2026-06-05", 9.0, "111-1")]
+        run(settings, FakeClient(listed, {"111-1": AmazonError("ValueError")}))
+        fake = FakeClient(listed)
+        run(settings, fake)
+        assert fake.read == ["111-1"] and stored(settings)[1]["unreadable"] == {}
+
     def test_failures_in_a_row_stop_the_pull_without_blaming_the_orders(self, settings):
         listed = [payment("2026-06-02", -9.0, f"111-{n}") for n in range(6)]
         with pytest.raises(AmazonError):

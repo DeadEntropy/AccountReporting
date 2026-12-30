@@ -128,7 +128,7 @@ def _orders_to_read(recent: list[dict], new: list[tuple], orders: dict) -> list[
     for number in dict.fromkeys(n for p in recent for n in p["orders"]):
         if number.startswith(DIGITAL_PREFIX) or orders["unreadable"].get(number, 0) >= MAX_ATTEMPTS:
             continue
-        if number in changed or number not in orders["orders"]:
+        if number in changed or number in orders["unreadable"] or number not in orders["orders"]:
             wanted.append(number)
     return wanted
 
