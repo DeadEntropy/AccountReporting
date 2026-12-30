@@ -42,7 +42,12 @@ def run_due(settings: Settings, now: dt.datetime, attempted: dict[str, dt.dateti
     be written: without it such an account would be pulled again at every check."""
     since = settings.schedule.latest(now)
     for account in settings.accounts:
-        last = max(filter(None, (last_attempt(settings, account, now), attempted.get(account))), default=None)
+        try:
+            logged = last_attempt(settings, account, now)
+        except OSError as exc:  # tried again at the next check; the other accounts go on
+            log.error("%s", describe(account, exc))
+            continue
+        last = max(filter(None, (logged, attempted.get(account))), default=None)
         if last is not None and last >= since:
             continue
         attempted[account] = now

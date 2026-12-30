@@ -8,8 +8,10 @@
   video) have no order page and are skipped.
 - **Refused:** a list much shorter than the stored one (`PullError`): more likely a page read wrongly than payments
   gone, and nothing is overwritten.
-- A pull that stops midway (the sign-in ended, or several orders in a row failed) keeps the orders it read, and leaves the
-  payments as they were, so the next pull starts from the same place.
+- After several failures in a row, an order read before is read again: if that fails too, the trouble is Amazon's or the
+  library's, not these orders', and the pull stops.
+- A pull that stops midway (that, or the sign-in ended) keeps the orders it read, and leaves the payments as they were,
+  so the next pull starts from the same place.
 """
 
 from __future__ import annotations
@@ -123,14 +125,13 @@ def _key(payment: dict) -> tuple:
 
 
 def _orders_to_read(recent: list[dict], new: list[tuple], orders: dict) -> list[str]:
+    """Those that failed before come last (however old they are), so they can't keep the others from being read."""
     changed = {number for key in new for number in key[3]}
-    wanted = []
-    for number in dict.fromkeys(n for p in recent for n in p["orders"]):
-        if number.startswith(DIGITAL_PREFIX) or orders["unreadable"].get(number, 0) >= MAX_ATTEMPTS:
-            continue
-        if number in changed or number in orders["unreadable"] or number not in orders["orders"]:
-            wanted.append(number)
-    return wanted
+    failed_before = orders["unreadable"]
+    listed = dict.fromkeys(n for p in recent for n in p["orders"])
+    wanted = [n for n in listed if n not in failed_before and (n in changed or n not in orders["orders"])]
+    wanted += [n for n, attempts in failed_before.items() if attempts < MAX_ATTEMPTS]
+    return [n for n in wanted if not n.startswith(DIGITAL_PREFIX)]
 
 
 def _read_orders(client: AmazonClient, wanted: list[str], orders: dict, pause) -> tuple[Exception | None, int, int]:
@@ -147,10 +148,14 @@ def _read_orders(client: AmazonClient, wanted: list[str], orders: dict, pause) -
         except AmazonError as exc:
             failures.append(number)
             in_a_row += 1
-            if in_a_row == MAX_FAILURES_IN_A_ROW:  # Amazon or the network, not these orders: not counted against them
+            if in_a_row < MAX_FAILURES_IN_A_ROW:
+                continue
+            stopped = _general_failure(client, orders, failures, exc, pause)
+            if stopped is not None:  # not counted against these orders, but they go last next time
+                orders["unreadable"].update({n: orders["unreadable"].get(n, 0) for n in failures[-in_a_row:]})
                 failures = failures[:-in_a_row]
-                stopped = exc
                 break
+            in_a_row = 0
             continue
         in_a_row = 0
         read += 1
@@ -158,3 +163,17 @@ def _read_orders(client: AmazonClient, wanted: list[str], orders: dict, pause) -
     for number in failures:
         orders["unreadable"][number] = orders["unreadable"].get(number, 0) + 1
     return stopped, read, len(failures)
+
+
+def _general_failure(client: AmazonClient, orders: dict, failures: list[str], last: Exception, pause) -> Exception | None:
+    """After several failures in a row: is it Amazon (or the library), or only these orders? Tells by reading again an
+    order that could be read before. Returns the error to stop with, None if only these orders fail."""
+    known = [n for n in orders["orders"] if n not in failures and n not in orders["unreadable"]]
+    if not known:
+        return last
+    pause()
+    try:
+        client.order(known[-1])
+    except (AmazonError, SignInNeededError) as exc:
+        return exc
+    return None

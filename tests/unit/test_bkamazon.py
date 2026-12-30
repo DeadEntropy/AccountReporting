@@ -132,12 +132,46 @@ class TestPull:
         run(settings, fake)
         assert fake.read == ["111-1"] and stored(settings)[1]["unreadable"] == {}
 
-    def test_failures_in_a_row_stop_the_pull_without_blaming_the_orders(self, settings):
+    def test_an_unreadable_order_older_than_the_window_is_retried(self, settings):
+        listed = [payment("2026-06-02", -9.0, "111-1"), payment("2026-01-05", -9.0, "111-2")]
+        run(settings, FakeClient(listed, {"111-2": AmazonError("ValueError")}))
+        fake = FakeClient(listed)
+        run(settings, fake, now=NOW + DAY)
+        assert fake.since > dt.date(2026, 1, 5) and fake.read == ["111-2"]
+        assert set(stored(settings)[1]["orders"]) == {"111-1", "111-2"}
+
+    @pytest.mark.parametrize("error", [AmazonError("Timeout"), SignInNeededError("expired")])
+    def test_an_outage_stops_the_pull_without_blaming_the_orders(self, settings, error):
+        class Down(FakeClient):
+            def order(self, number):
+                if len(self.read) >= 4:  # one order read, then three failures, then the check
+                    self.orders[number] = error
+                return super().order(number)
+
         listed = [payment("2026-06-02", -9.0, f"111-{n}") for n in range(6)]
-        with pytest.raises(AmazonError):
-            run(settings, FakeClient(listed, {f"111-{n}": AmazonError("Timeout") for n in range(1, 6)}))
+        fake = Down(listed, {f"111-{n}": AmazonError("Timeout") for n in range(1, 6)})
+        with pytest.raises(type(error)):
+            run(settings, fake)
         payments, orders = stored(settings)
-        assert payments == [] and orders["unreadable"] == {} and set(orders["orders"]) == {"111-0"}
+        assert fake.read == ["111-0", "111-1", "111-2", "111-3", "111-0"]
+        assert payments == [] and set(orders["orders"]) == {"111-0"}
+        assert orders["unreadable"] == {"111-1": 0, "111-2": 0, "111-3": 0}
+
+    def test_unreadable_orders_in_a_row_do_not_block_the_pull(self, settings):
+        listed = [payment("2026-06-02", -9.0, f"111-{n}") for n in range(6)]
+        broken = {f"111-{n}": AmazonError("ValueError") for n in range(1, 5)}
+        assert run(settings, FakeClient(listed, broken)).orders_failed == 4
+        payments, orders = stored(settings)
+        assert len(payments) == 6 and set(orders["orders"]) == {"111-0", "111-5"}
+        assert orders["unreadable"] == dict.fromkeys(broken, 1)
+
+    def test_unreadable_orders_at_the_start_of_the_history_do_not_block_it(self, settings):
+        listed = [payment("2026-06-02", -9.0, f"111-{n}") for n in range(5)]
+        broken = {f"111-{n}": AmazonError("ValueError") for n in range(3)}
+        with pytest.raises(AmazonError):  # nothing read yet to compare with
+            run(settings, FakeClient(listed, broken))
+        assert run(settings, FakeClient(listed, broken)).orders_read == 2
+        assert stored(settings)[1]["unreadable"] == dict.fromkeys(broken, 1)
 
     def test_a_sign_in_that_ends_midway_is_resumed(self, settings):
         listed = [payment("2026-06-02", -9.0, "111-1"), payment("2026-06-03", -9.0, "111-2")]
@@ -146,6 +180,18 @@ class TestPull:
         payments, orders = stored(settings)
         assert payments == [] and set(orders["orders"]) == {"111-1"}
         assert run(settings, FakeClient(listed)).new_payments == 2
+
+    @pytest.mark.parametrize("name, field", [("payments.json", "payments"), ("payments.json", "pulled_at"),
+                                             ("orders.json", "orders"), ("orders.json", "unreadable")])
+    def test_a_history_without_a_field_is_never_replaced(self, settings, name, field):
+        run(settings, FakeClient([payment("2026-06-02", -10.0, "111-1")]))
+        path = settings.data_path / "alice" / name
+        document = json.loads(path.read_text())
+        del document[field]
+        path.write_text(json.dumps(document))
+        with pytest.raises(store.StoreError):
+            run(settings, FakeClient([payment("2026-06-02", -10.0, "111-1")]))
+        assert json.loads(path.read_text()) == document
 
     def test_damaged_history_is_never_replaced(self, settings):
         run(settings, FakeClient([payment("2026-06-02", -10.0, "111-1")]))
@@ -243,6 +289,19 @@ class TestScheduler:
             scheduler.run_due(settings, NOW + dt.timedelta(minutes=minutes), attempted,
                               lambda settings, account, now: done.append(account) or pull.PullResult(0, 0, 0, 0))
         assert done == ["alice", "bob"]
+
+    def test_an_unreadable_log_does_not_stop_the_other_accounts(self, settings):
+        (settings.data_path / "alice" / store.LOG_FILE).mkdir(parents=True)  # reading it raises an OSError
+        done = []
+        scheduler.run_due(settings, NOW, {}, lambda settings, account, now: done.append(account) or
+                          pull.PullResult(0, 0, 0, 0))
+        assert done == ["bob"]
+
+    def test_a_log_line_cut_short_does_not_swallow_the_next(self, settings):
+        folder = settings.data_path
+        (folder / store.LOG_FILE).write_text('{"time": "2026-')
+        assert store.append_log(folder, NOW, ok=True) and store.append_log(folder, NOW + DAY, ok=True)
+        assert [e["time"] for e in store.read_log(folder)] == [NOW, NOW + DAY]
 
     def test_describe_says_how_to_repair(self):
         assert "bkamazon login alice" in scheduler.describe("alice", SignInNeededError("expired"))

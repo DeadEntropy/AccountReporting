@@ -39,7 +39,10 @@ def _read(path: Path, empty: dict) -> dict:
         raise StoreError(f"{path} can't be read ({type(exc).__name__}): restore it before the next pull") from exc
     if not isinstance(document, dict) or document.get("format") != FORMAT:
         raise StoreError(f"{path} isn't a format {FORMAT} file")
-    return {**empty, **document}
+    for field, default in empty.items():  # a missing field must not pass for an empty history
+        if field not in document or (default is not None and not isinstance(document[field], type(default))):
+            raise StoreError(f"{path} has no valid '{field}': restore it before the next pull")
+    return document
 
 
 def read_payments(folder: Path) -> dict:
@@ -56,10 +59,14 @@ def write(folder: Path, name: str, document: dict) -> None:
 
 def append_log(folder: Path, when: dt.datetime, **entry) -> bool:
     """Add one attempt; False if it couldn't be written (the pull itself isn't failed by its log)."""
-    line = json.dumps({"time": when.astimezone(dt.timezone.utc).isoformat(timespec="seconds"), **entry})
+    line = json.dumps({"time": when.astimezone(dt.timezone.utc).isoformat(timespec="seconds"), **entry}).encode() + b"\n"
     try:
-        with open(folder / LOG_FILE, "a", encoding="utf-8") as f:
-            f.write(line + "\n")
+        with open(folder / LOG_FILE, "ab+") as f:
+            if f.seek(0, os.SEEK_END):
+                f.seek(-1, os.SEEK_END)
+                if f.read(1) != b"\n":  # an earlier write was cut short: don't join its line
+                    line = b"\n" + line
+            f.write(line)
             f.flush()
             os.fsync(f.fileno())
     except OSError:
