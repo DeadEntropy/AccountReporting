@@ -127,6 +127,24 @@ def test_a_part_that_two_categories_explain_is_spread():
     assert az.split(-1000, items, [], CATEGORIES) == {"TOYS": -250, "CLOTHES": -250, "BOOKS": -500}
 
 
+def test_a_discounted_whole_order_is_not_taken_for_one_item(config):
+    order = {"items": [item("T1", 20.0), item("C1", 10.0)], "shipments": [], "total": 20.0}
+    out, _ = az.add_rows(frame(("2026-03-05", -20.0, "AMAZON")), config([("2026-03-05", -20.0, "0000", "1")], {"1": order}))
+    assert out["Amount"].tolist()[1:] == [20.0, -13.33, -6.67]
+
+
+@pytest.mark.parametrize("cents, expected", [
+    (-1050, {"TOYS": -700, "CLOTHES": -350}),  # one toy or the clothes: can't be told
+    (-2700, {"TOYS": -1800, "CLOTHES": -900}),  # nothing fits
+])
+def test_one_of_several_units(cents, expected):
+    assert az.split(cents, [item("T1", 10.0, 2), item("C1", 10.0)], [], CATEGORIES) == expected
+
+
+def test_some_units_of_one_product():
+    assert az.split(-2100, [item("T1", 10.0, 4), item("C1", 33.0)], [], CATEGORIES) == {"TOYS": -2100}
+
+
 @pytest.mark.parametrize("cents", [-1, 1, -100, 9999])
 def test_every_cent_is_shared(cents):
     assert sum(az._share(cents, [1, 1, 1])) == cents
