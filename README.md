@@ -10,8 +10,8 @@ It is the engine behind `bkwebapp`, the Dash dashboard in this repo (see [bkweba
 pip install git+https://github.com/DeadEntropy/AccountReporting
 ```
 
-Dependencies are listed once, in `setup.py`. Extras: `[feed]` for `bkfeed` (Plaid), `[webapp]` for `bkwebapp` (Dash), `[test]`
-for the test suite (includes `[feed]` and `[webapp]`; `pip install -e .[test]`, as CI does), `[notebook]` for plotly figures in Jupyter.
+Dependencies are listed once, in `setup.py`. Extras: `[feed]` for `bkfeed` (Plaid), `[amazon]` for `bkamazon` (Amazon purchase history, see [bkamazon/DESIGN.md](bkamazon/DESIGN.md)), `[webapp]` for `bkwebapp` (Dash), `[test]`
+for the test suite (includes `[feed]`, `[amazon]` and `[webapp]`; `pip install -e .[test]`, as CI does), `[notebook]` for plotly figures in Jupyter.
 
 ## Configuration
 

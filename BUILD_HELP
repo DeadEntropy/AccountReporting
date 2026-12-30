@@ -16,3 +16,8 @@ docker tag account_reporting_ui deadentropy/account_reporting_ui:$(git rev-parse
 docker login
 docker push deadentropy/account_reporting_ui:latest
 docker push deadentropy/account_reporting_ui:$(git rev-parse --short HEAD)
+
+# Amazon image (bkamazon), from the repo root. Uses Dockerfile.amazon.dockerignore. `login`: the same plus a browser,
+# only for signing in by hand (bkamazon/DESIGN.md)
+docker build --no-cache -f Dockerfile.amazon --target pull -t account_reporting_amazon .
+docker build -f Dockerfile.amazon --target login -t account_reporting_amazon:login .
