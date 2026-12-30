@@ -1,0 +1,28 @@
+# Amazon purchase history (bkamazon). Two targets from one file:
+#   pull   the daily container: no browser
+#   login  the same, plus a browser seen through noVNC, for signing in by hand (bkamazon/login.py)
+# Code only: the config (/app/config), the sessions (/sessions) and the data (/amazon) are mounted.
+# Build from the repo root: see bkamazon/DESIGN.md.
+FROM python:3.11-slim AS pull
+COPY setup.py /src/
+COPY bkanalysis/ /src/bkanalysis/
+COPY bkfeed/ /src/bkfeed/
+COPY bkamazon/ /src/bkamazon/
+RUN pip wheel --no-cache-dir --no-deps --wheel-dir /wheels /src \
+    && pip install --no-cache-dir --only-binary :all: "$(ls /wheels/bkanalysis-*.whl)[amazon]" \
+    && rm -rf /src /wheels
+WORKDIR /app
+RUN useradd --create-home --uid 10001 appuser && mkdir -p /app/config /sessions /amazon && chown appuser /sessions /amazon
+USER appuser
+ENV BKAMAZON_PATH=/amazon BKAMAZON_SESSIONS=/sessions HOME=/tmp PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+ENTRYPOINT ["bkamazon"]
+CMD ["serve"]
+
+FROM pull AS login
+USER root
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/playwright
+# libatomic1: needed by Playwright's own node
+RUN apt-get update && apt-get install -y --no-install-recommends xvfb x11vnc novnc websockify libatomic1 \
+    && pip install --no-cache-dir --only-binary :all: "amazon-auth[browser]==$(python -c 'from importlib.metadata import version; print(version("amazon-auth"))')" \
+    && playwright install --with-deps chromium && chmod -R a+rX /opt/playwright && rm -rf /var/lib/apt/lists/*
+USER appuser
