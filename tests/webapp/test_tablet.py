@@ -12,24 +12,57 @@ from flask import Flask
 from bkwebapp import budget
 from bkwebapp.tablet import register_tablet
 
-PLAN = {
-    "year": 2031,
-    "target": {"saving_rate": 0.2, "lowest_rate": 0.1},
-    "rates_to_usd": {"USD": 1, "GBP": 2},
-    "categories": [
-        {"name": "Insurance", "yearly": 1200, "months": [0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0], "match": ["Car|Other|insur"]},
-        {"name": "Car", "yearly": 600, "match": ["Car|*"]},
-        {"name": "Food", "yearly": 2400, "match": ["Food|Grocery"]},
-        {"name": "Fun", "yearly": 1200, "match": ["Entertainment|Cultural"]},
-        {"name": "Holidays", "yearly": 3600, "match": ["Travel|*"]},
-        {"name": "Rest", "yearly": 120, "match": ["*"]},
-    ],
-    "screen": {
-        "bills": ["Insurance"],
-        "month": [{"category": "Fun", "label": "Going out"}, {"category": "Food", "set_aside": True}],
-        "year": [{"category": "Holidays"}],
+FILES = {
+    "budget.json": {
+        "year": 2031,
+        "budget": {
+            "Car": {
+                "Insurance": {"yearly": 1200, "months": [0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0]},
+                "Fuel": {"yearly": 500},
+                "": {"yearly": 100},
+            },
+            "Food": {"Grocery": {"yearly": 2400, "note": "Not used by the page"}},
+            "Entertainment": {"Cultural": {"yearly": 1200}},
+            "Travel": {"Flight": {"yearly": 2400}, "Hotel": {"yearly": 1200}},
+            "Gifts": {"Other": {"yearly": 120}},
+        },
     },
+    "budget_dashboard.json": {
+        "rates_to_usd": {"USD": 1, "GBP": 2},
+        "lines": {
+            "Insurance": {"group": "Committed", "match": ["Car|Insurance"]},
+            "Car": {"group": "Essential", "match": ["Car|*"]},
+            "Food": {"group": "Essential", "match": ["Food|Grocery"]},
+            "Fun": {"group": "Discretionary", "match": ["Entertainment|Cultural"]},
+            "Holidays": {"group": "Yearly pots", "match": ["Travel|*"]},
+            "Rest": {"group": "Discretionary", "match": ["*"]},
+        },
+        "screen": {
+            "bills": ["Insurance"],
+            "month": [{"line": "Fun", "label": "Going out"}, {"line": "Food", "set_aside": True}],
+            "year": [{"line": "Holidays"}],
+        },
+    },
+    "income.json": {"year": 2031, "target": {"saving_rate": 0.2, "lowest_rate": 0.1}, "pay": []},
 }
+
+
+def _write(folder, files=FILES):
+    for name, content in files.items():
+        (folder / name).write_text(json.dumps(content), encoding="utf-8")
+    return folder / "budget.json"
+
+
+@pytest.fixture(scope="module")
+def plan(tmp_path_factory):
+    return budget.load_plan(_write(tmp_path_factory.mktemp("budget")))
+
+
+@pytest.fixture
+def _month(plan):
+    def month(*rows, day=dt.date(2031, 5, 11)):
+        return budget.get_month(_transactions(*rows), plan, day)
+    return month
 
 
 def _transactions(*rows):
@@ -38,20 +71,22 @@ def _transactions(*rows):
     return df.assign(Date=pd.to_datetime(df.Date))
 
 
-def _month(*rows, day=dt.date(2031, 5, 11), plan=PLAN):
-    return budget.get_month(_transactions(*rows), plan, day)
+def test_the_amounts_add_up_by_line(plan):
+    assert {name: sum(months) for name, months in plan["budgets"].items()} == pytest.approx(
+        {"Insurance": 1200, "Car": 600, "Food": 2400, "Fun": 1200, "Holidays": 3600, "Rest": 120})
+    assert plan["budgets"]["Insurance"] == [0, 0, 0, 0, 600, 0, 0, 0, 0, 0, 600, 0]
 
 
-def test_the_most_precise_rule_wins():
+def test_the_most_precise_rule_wins(plan):
     spending = budget.get_spending(_transactions(
-        ("2031-05-01", -10, "Car", "Other", "ACME INSURANCE"),
-        ("2031-05-01", -20, "Car", "Other", "GARAGE"),
+        ("2031-05-01", -10, "Car", "Insurance", "ACME"),
+        ("2031-05-01", -20, "Car", "Repairs", "GARAGE"),
         ("2031-05-01", -30, "Unknown", None, None),
         ("2031-05-01", -40, "Food", "Grocery", "SHOP", "GBP", "Living"),
         ("2031-05-01", 99, "Salary", "Salary", "PAY", "USD", "Income"),
         ("2030-05-01", -50, "Food", "Grocery", "SHOP"),
-    ), PLAN, dt.date(2031, 1, 1))
-    assert list(zip(spending.Category, spending.Value)) == [("Insurance", 10), ("Car", 20), ("Rest", 30), ("Food", 80)]
+    ), plan, dt.date(2031, 1, 1))
+    assert list(zip(spending.Line, spending.Value)) == [("Insurance", 10), ("Car", 20), ("Rest", 30), ("Food", 80)]
 
 
 def test_allowance_takes_off_what_went_over_and_not_what_was_saved():
@@ -67,9 +102,9 @@ def test_allowance_of_a_seasonal_budget_stays_within_the_year():
     assert budget.allowance([100, 5] + [100] * 10, [210] + [0] * 11, 3) == pytest.approx(89.5)
 
 
-def test_refund_goes_back_to_the_purchase():
+def test_refund_goes_back_to_the_purchase(plan):
     def dates(*rows):
-        spending = budget.get_spending(_transactions(*rows), PLAN, dt.date(2031, 1, 1))
+        spending = budget.get_spending(_transactions(*rows), plan, dt.date(2031, 1, 1))
         return budget.refunds_to_purchase(spending).Date.dt.strftime("%m-%d").tolist()
 
     bought = ("2031-03-10", -80, "Entertainment", "Cultural", "SHOP")
@@ -85,13 +120,13 @@ def test_refund_goes_back_to_the_purchase():
     assert dates(("2031-03-10", -80, "Unknown", None, None), ("2031-04-05", 80, "Unknown", None, None)) == ["03-10", "04-05"]
 
 
-def test_transactions_after_today_do_not_count_yet():
+def test_transactions_after_today_do_not_count_yet(_month):
     bought = ("2031-05-05", -80, "Entertainment", "Cultural", "SHOP")
     month = _month(bought, ("2031-06-05", 80, "Entertainment", "Cultural", "SHOP"))
     assert month["spent"] == 80 and month["data_to"] == "5 May 2031"
 
 
-def test_a_january_refund_of_a_december_purchase_stays_in_december():
+def test_a_january_refund_of_a_december_purchase_stays_in_december(_month):
     month = _month(
         ("2030-12-20", -80, "Entertainment", "Cultural", "SHOP"),
         ("2031-01-10", 80, "Entertainment", "Cultural", "SHOP"),
@@ -100,7 +135,7 @@ def test_a_january_refund_of_a_december_purchase_stays_in_december():
     assert month["spent"] == 0 and month["left"] == month["flexible"]
 
 
-def test_month_without_spending_keeps_bills_and_food_aside():
+def test_month_without_spending_keeps_bills_and_food_aside(_month):
     month = _month(("2031-04-30", -1, "Food", "Grocery", "SHOP"))
     # Insurance 100 (1200 / 12, not the 600 due in May) + Food 200; Car 50 + Fun 100 + Holidays 300 + Rest 10
     assert month["to_come"] == pytest.approx(300)
@@ -109,9 +144,9 @@ def test_month_without_spending_keeps_bills_and_food_aside():
     assert (month["month"], month["days_left"], month["trial"]) == ("May", 20, False)
 
 
-def test_the_three_parts_add_up_and_a_bill_counts_up_to_its_month():
+def test_the_three_parts_add_up_and_a_bill_counts_up_to_its_month(_month):
     month = _month(
-        ("2031-05-02", -600, "Car", "Other", "ACME INSURANCE"),  # six months at once: one counts
+        ("2031-05-02", -600, "Car", "Insurance", "ACME"),  # six months at once: one counts
         ("2031-05-03", -250, "Food", "Grocery", "SHOP"),  # 50 over
         ("2031-05-04", -30, "Entertainment", "Cultural", "CINEMA"),
         ("2031-05-05", -20, "Travel", "Hotel", "INN"),
@@ -126,7 +161,7 @@ def test_the_three_parts_add_up_and_a_bill_counts_up_to_its_month():
     assert [(line["label"], line["spent"], line["budget"]) for line in month["year"]] == [("Holidays", 20, 3600)]
 
 
-def test_overspending_lowers_the_later_months_of_a_line_but_not_below_zero():
+def test_overspending_lowers_the_later_months_of_a_line_but_not_below_zero(_month):
     rows = ("2031-01-02", -2000, "Entertainment", "Cultural", "SHOW"),
     fun = _month(*rows, day=dt.date(2031, 12, 1))["lines"][0]
     assert fun["budget"] == 0
@@ -134,17 +169,26 @@ def test_overspending_lowers_the_later_months_of_a_line_but_not_below_zero():
 
 
 @pytest.mark.parametrize("change, message", [
-    (lambda plan: plan["screen"]["bills"].append("Nothing"), "Nothing"),
-    (lambda plan: plan["screen"]["bills"].append("Fun"), "twice"),
-    (lambda plan: plan["categories"].pop(), "all the rest"),
-    (lambda plan: plan["categories"].append(plan["categories"][0]), "used twice"),
+    (lambda files: files["budget_dashboard.json"]["screen"]["bills"].append("Nothing"), "Nothing"),
+    (lambda files: files["budget_dashboard.json"]["screen"]["bills"].append("Fun"), "listed twice"),
+    (lambda files: files["budget_dashboard.json"]["lines"].pop("Rest"), "all the rest"),
+    (lambda files: files["budget_dashboard.json"]["lines"]["Fun"]["match"].append("Car|*"), "used twice"),
+    (lambda files: files["budget_dashboard.json"]["lines"]["Fun"]["match"].append("Car|Other|word"), "isn't Type"),
+    (lambda files: files["budget.json"]["budget"]["Car"]["Fuel"].update(months=[1, 2]), "Car.Fuel"),
+    (lambda files: files["income.json"].update(year=2030), "2030"),
 ])
 def test_mistakes_in_the_plan_are_reported(tmp_path, change, message):
-    plan = copy.deepcopy(PLAN)
-    change(plan)
-    (tmp_path / "budget.json").write_text(json.dumps(plan))
+    files = copy.deepcopy(FILES)
+    change(files)
     with pytest.raises(ValueError, match=message):
-        budget.load_plan(tmp_path / "budget.json")
+        budget.load_plan(_write(tmp_path, files))
+
+
+def test_an_amount_written_twice_is_reported(tmp_path):
+    path = _write(tmp_path)
+    path.write_text('{"year": 2031, "budget": {"Car": {"Fuel": {"yearly": 1}, "Fuel": {"yearly": 2}}}}')
+    with pytest.raises(ValueError, match="Fuel"):
+        budget.load_plan(path)
 
 
 @pytest.fixture
@@ -164,10 +208,13 @@ def test_routes(client, tmp_path):
     page = client.get("/tablet")
     assert page.status_code == 200 and "/tablet/data" in page.text
     assert client.get("/tablet/data").status_code == 503  # no plan yet: the rest of the dashboard works
-    (tmp_path / "budget.json").write_text(json.dumps(PLAN))  # read without a restart
+    _write(tmp_path)  # read without a restart
     answer = client.get("/tablet/data")
     assert answer.status_code == 200
     assert answer.json["saving_rate"] == {"value": None, "target": 0.2, "lowest": 0.1}  # nan isn't valid JSON
+    (tmp_path / "income.json").unlink()
+    missing = client.get("/tablet/data")
+    assert missing.status_code == 503 and "income.json" in missing.text and str(tmp_path) not in missing.text
     (tmp_path / "budget.json").write_text("{")
     broken = client.get("/tablet/data")
     assert broken.status_code == 500 and "JSONDecodeError" not in broken.text

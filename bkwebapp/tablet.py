@@ -15,7 +15,7 @@ log = logging.getLogger(__name__)
 
 
 def get_budget_path() -> str:
-    """The plan's file (BUDGET_PATH). Its folder is best mounted whole: an editor may replace the file."""
+    """The amounts of the plan (BUDGET_PATH); its two other files are next to it, so mount the whole folder."""
     return os.getenv("BUDGET_PATH", "/budget/budget.json")
 
 
@@ -46,8 +46,8 @@ def register_tablet(server, source: DataSource) -> None:
     def tablet_data():
         try:
             figures = get_figures(source, dt.date.today())
-        except FileNotFoundError:
-            return jsonify(error="No budget file (BUDGET_PATH)."), 503
+        except FileNotFoundError as error:
+            return jsonify(error=f"No budget file {os.path.basename(error.filename)} (BUDGET_PATH)."), 503
         except Exception:  # noqa: BLE001 -- a mistake in the plan must not reach the page as a stack trace
             log.exception("The budget page failed")
             return jsonify(error="The budget can't be read: see the server's log."), 500

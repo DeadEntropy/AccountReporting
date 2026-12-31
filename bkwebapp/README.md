@@ -91,36 +91,57 @@ A reload costs a few seconds of CPU and, briefly, the memory of two copies of th
 left of the month's budget, the saving rate (the dashboard's own), and a few categories. It asks for new figures every
 5 minutes (`/tablet/data`, JSON) and keeps the last ones if the dashboard doesn't answer.
 
-The budget is personal, so it is a JSON file outside the repo: `BUDGET_PATH`, default `/budget/budget.json`, read at each
-request. Without it the page says so and the dashboard works as usual. What the page uses:
+The budget is personal, so it is outside the repo: three JSON files in one folder, read at each request. `BUDGET_PATH`
+(default `/budget/budget.json`) is the first one; the two others are next to it. Without them the page says so and the
+dashboard works as usual.
+
+`budget.json`: the amounts, by `FullType` and `FullSubType` (`""`: no sub-type). `months`: when it falls (12 weights; the
+same every month without it).
 
 ```json
 {
   "year": 2031,
-  "target": {"saving_rate": 0.2, "lowest_rate": 0.1},
-  "rates_to_usd": {"USD": 1},
-  "categories": [
-    {"name": "Insurance", "yearly": 1200, "match": ["Car|Other|INSUR"]},
-    {"name": "Groceries", "yearly": 2400, "match": ["Food|Grocery"]},
-    {"name": "Fun", "yearly": 1200, "months": [1, 1, 1, 1, 1, 1, 2, 2, 1, 1, 1, 1], "match": ["Entertainment|*"]},
-    {"name": "Holidays", "yearly": 3600, "match": ["Travel|*"]},
-    {"name": "Rest", "yearly": 600, "match": ["*"]}
-  ],
-  "screen": {
-    "bills": ["Insurance"],
-    "month": [{"category": "Fun", "label": "Going out"}, {"category": "Groceries", "set_aside": true}],
-    "year": [{"category": "Holidays"}]
+  "budget": {
+    "Car": {"Insurance": {"yearly": 1200, "months": [0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0]}, "Fuel": {"yearly": 600}},
+    "Food": {"Grocery": {"yearly": 2400}},
+    "Entertainment": {"Cultural": {"yearly": 1200}},
+    "Travel": {"Flight": {"yearly": 2400}, "Hotel": {"yearly": 1200}}
   }
 }
 ```
 
-- `match`: `FullType|FullSubType`, with a word of the memo as a third part if needed, `FullType|*`, or `*` for all the rest.
-  `months`: when it falls (12 weights; the same every month without it).
-- The month's budget covers every category, in three parts: already spent, guaranteed but still to come, and what is left.
+`budget_dashboard.json`: the lines, each adding up the amounts and the spending of what it matches, and what the page shows.
+`match`: `FullType|FullSubType`, `FullType|*` for the rest of a type, or `*` for all the rest (one line must have it).
+
+```json
+{
+  "rates_to_usd": {"USD": 1},
+  "lines": {
+    "Insurance": {"match": ["Car|Insurance"]},
+    "Groceries": {"match": ["Food|Grocery"]},
+    "Fun": {"match": ["Entertainment|*"]},
+    "Holidays": {"match": ["Travel|*"]},
+    "Rest": {"match": ["*"]}
+  },
+  "screen": {
+    "bills": ["Insurance"],
+    "month": [{"line": "Fun", "label": "Going out"}, {"line": "Groceries", "set_aside": true}],
+    "year": [{"line": "Holidays"}]
+  }
+}
+```
+
+`income.json`: the savings target, for the same year. The page uses nothing else from it.
+
+```json
+{"year": 2031, "target": {"saving_rate": 0.2, "lowest_rate": 0.1}}
+```
+
+- The month's budget covers every line, in three parts: already spent, guaranteed but still to come, and what is left.
 - `screen.bills` are set aside at 1/12 of their year, whenever they are really paid. Lines with `set_aside` are too, but
   going over their budget lowers what is left.
-- The other lines of `screen.month`: what goes over is taken off that category's later months; what isn't spent is saved.
-- A refund counts in the month of its purchase (same shop and category, up to 120 days before).
+- The other lines of `screen.month`: what goes over is taken off that line's later months; what isn't spent is saved.
+- A refund counts in the month of its purchase (same shop and line, up to 120 days before).
 
 ## Running with Docker
 
