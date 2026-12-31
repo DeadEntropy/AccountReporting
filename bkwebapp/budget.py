@@ -1,75 +1,91 @@
 """The month's budget for the tablet page (tablet.py): what is spent, what is still to come, and what is left.
 
-The plan is a JSON file outside the repo (BUDGET_PATH), because its amounts are personal. Format: see README.md."""
+The plan is three JSON files in one folder outside the repo (BUDGET_PATH is the first), because its amounts are personal:
+budget.json (the amounts), budget_dashboard.json (how they are grouped and shown), income.json (the savings target).
+Format: see README.md."""
 
 import calendar
 import datetime as dt
 import json
+from collections import Counter
+from pathlib import Path
 
 import pandas as pd
 
+DASHBOARD_FILE, INCOME_FILE = "budget_dashboard.json", "income.json"  # next to the file of BUDGET_PATH
 NOT_SPENDING = ["Income", "Intra-Account Transfers", "Ex. Income", "Tax"]  # as in FigureManager's saving rate
 REFUND_DAYS = 120  # a refund goes back to a purchase at most this old
 
 
+def _read(path: Path) -> dict:
+    """A JSON file. ValueError if a name is used twice: JSON would silently keep the last one only."""
+    def unique(pairs):
+        if twice := [name for name, count in Counter(name for name, _ in pairs).items() if count > 1]:
+            raise ValueError(f"{path.name}: used twice: {', '.join(twice)}")
+        return dict(pairs)
+
+    return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique)
+
+
 def load_plan(path: str) -> dict:
-    """The plan. ValueError if its screen names a category that isn't in it, or if there is no catch-all category."""
-    with open(path, encoding="utf-8") as file:
-        plan = json.load(file)
-    names = {c["name"] for c in plan["categories"]}
-    if len(names) != len(plan["categories"]):
-        raise ValueError("categories: a name is used twice")
-    screen = plan["screen"]
-    shown = [*screen["bills"], *(line["category"] for line in [*screen["month"], *screen["year"]])]
-    if unknown := sorted(set(shown) - names):
-        raise ValueError(f"screen: not in the categories: {', '.join(unknown)}")
+    """The plan: year, target, rates_to_usd, lines (name -> group, match), budgets (line -> 12 amounts), screen.
+    ValueError for a mistake that would show wrong figures."""
+    path = Path(path)
+    budget, dashboard, income = (_read(p) for p in (path, path.with_name(DASHBOARD_FILE), path.with_name(INCOME_FILE)))
+    if budget["year"] != income["year"]:
+        raise ValueError(f"{path.name} is for {budget['year']}, {INCOME_FILE} for {income['year']}")
+
+    lines, screen = dashboard["lines"], dashboard["screen"]
+    rules = Counter(rule for line in lines.values() for rule in line["match"])
+    if wrong := [rule for rule, count in rules.items() if count > 1 or (rule != "*" and rule.count("|") != 1)]:
+        raise ValueError(f"lines: a rule is used twice, or isn't Type|SubType: {', '.join(wrong)}")
+    if "*" not in rules:
+        raise ValueError('lines: none matches "*" (all the rest)')
+    shown = [*screen["bills"], *(entry["line"] for entry in [*screen["month"], *screen["year"]])]
+    if unknown := sorted(set(shown) - set(lines)):
+        raise ValueError(f"screen: not in the lines: {', '.join(unknown)}")
     if len(shown) != len(set(shown)):
-        raise ValueError("screen: a category is listed twice")
-    if not any("*" in c["match"] for c in plan["categories"]):
-        raise ValueError('categories: none matches "*" (all the rest)')
-    return plan
+        raise ValueError("screen: a line is listed twice")
+
+    find = _line_finder(lines)
+    budgets = {name: [0.0] * 12 for name in lines}
+    for full_type, sub_types in budget["budget"].items():
+        for sub_type, entry in sub_types.items():
+            weights = entry.get("months", [1] * 12)
+            if len(weights) != 12 or sum(weights) <= 0:
+                raise ValueError(f"{full_type}|{sub_type}: months must be 12 weights")
+            name = find(full_type, sub_type)
+            budgets[name] = [total + value for total, value in zip(budgets[name], month_budgets(entry))]
+    return {"year": budget["year"], "target": income["target"], "rates_to_usd": dashboard["rates_to_usd"],
+            "lines": lines, "budgets": budgets, "screen": screen}
 
 
-def month_budgets(category: dict) -> list:
-    """The category's budget for each month, January first."""
-    weights = category.get("months") or [1] * 12
-    return [category["yearly"] * weight / sum(weights) for weight in weights]
+def month_budgets(entry: dict) -> list:
+    """The amount of each month, January first."""
+    weights = entry.get("months") or [1] * 12
+    return [entry["yearly"] * weight / sum(weights) for weight in weights]
 
 
-def _categorise(plan: dict):
-    """A function (type, sub-type, memo) -> category, from the `match` rules: the most precise rule wins."""
-    with_memo, exact, whole_type, rest = [], {}, {}, None
-    for category in plan["categories"]:
-        for rule in category["match"]:
-            parts = rule.split("|")
-            if rule == "*":
-                rest = category["name"]
-            elif parts[1] == "*":
-                whole_type[parts[0]] = category["name"]
-            elif len(parts) == 3:
-                with_memo.append((*parts, category["name"]))
-            else:
-                exact[tuple(parts)] = category["name"]
+def _line_finder(lines: dict):
+    """A function (type, sub-type) -> line, from the `match` rules: the most precise rule wins."""
+    rules = {rule: name for name, line in lines.items() for rule in line["match"]}
 
-    def find(full_type, sub_type, memo):
-        for rule_type, rule_sub_type, word, name in with_memo:
-            if (rule_type, rule_sub_type) == (full_type, sub_type) and word.upper() in memo.upper():
-                return name
-        return exact.get((full_type, sub_type)) or whole_type.get(full_type) or rest
+    def find(full_type, sub_type):
+        return rules.get(f"{full_type}|{sub_type}", rules.get(f"{full_type}|*", rules["*"]))
 
     return find
 
 
 def get_spending(transactions: pd.DataFrame, plan: dict, start: dt.date) -> pd.DataFrame:
-    """The spending from `start` on: Date, Category, MemoMapped, Value (reporting currency, spending positive)."""
+    """The spending from `start` on: Date, Line, MemoMapped, Value (reporting currency, spending positive)."""
     rates = plan["rates_to_usd"]
     df = transactions[(transactions.Date >= pd.Timestamp(start)) & transactions.Asset.isin(rates)]
     df = df[~df.FullMasterType.fillna("").str.strip().isin(NOT_SPENDING)]
-    find = _categorise(plan)
+    find = _line_finder(plan["lines"])
     text = {column: df[column].fillna("").astype(str).str.strip() for column in ("FullType", "FullSubType", "MemoMapped")}
     spending = pd.DataFrame({
         "Date": df.Date,
-        "Category": [find(*row) for row in zip(*text.values())],
+        "Line": [find(*row) for row in zip(text["FullType"], text["FullSubType"])],
         "MemoMapped": text["MemoMapped"],
         "Value": -df.Quantity.fillna(0) * df.Asset.map(rates),
     })
@@ -77,7 +93,7 @@ def get_spending(transactions: pd.DataFrame, plan: dict, start: dt.date) -> pd.D
 
 
 def refunds_to_purchase(spending: pd.DataFrame) -> pd.DataFrame:
-    """Date each refund like its purchase: the latest one at the same shop, in the same category, of which at least
+    """Date each refund like its purchase: the latest one at the same shop, in the same line, of which at least
     that much isn't refunded yet. Without one, or without a shop's name, the refund stays at its own date."""
     spending = spending.copy()
     dates = spending.Date.copy()
@@ -85,7 +101,7 @@ def refunds_to_purchase(spending: pd.DataFrame) -> pd.DataFrame:
     refunds = spending[(spending.Value < 0) & (spending.MemoMapped != "")].sort_values("Date", kind="stable")
     for index, refund in refunds.iterrows():
         purchases = spending[
-            (spending.MemoMapped == refund.MemoMapped) & (spending.Category == refund.Category)
+            (spending.MemoMapped == refund.MemoMapped) & (spending.Line == refund.Line)
             & (spending.Value > 0) & (refundable >= -refund.Value - 0.01)
             & spending.Date.between(refund.Date - pd.Timedelta(days=REFUND_DAYS), refund.Date)
         ]
@@ -98,7 +114,7 @@ def refunds_to_purchase(spending: pd.DataFrame) -> pd.DataFrame:
 
 
 def allowance(budgets: list, spent: list, month: int) -> float:
-    """What a category may spend in `month` (1 to 12): what went over in an earlier month is taken off the months
+    """What a line may spend in `month` (1 to 12): what went over in an earlier month is taken off the months
     after it, evenly; a month with less than its share gives all it has, and the others the rest. What wasn't spent
     is saved, not carried over. 0: the year's budget is already used up."""
     allowed = list(budgets)
@@ -118,22 +134,21 @@ def get_month(transactions: pd.DataFrame, plan: dict, today: dt.date) -> dict:
     - Bills (screen.bills) are set aside every month at 1/12 of their year, whenever they are really paid; what is
       paid counts up to that amount.
     - Lines with `set_aside` (groceries...) are set aside too, but what goes over their budget counts.
-    - The other lines follow `allowance`. The remaining categories have the plan's budget of the month."""
+    - The other lines follow `allowance`. The remaining lines have the plan's budget of the month."""
     month, screen = today.month, plan["screen"]
     transactions = transactions[transactions.Date < pd.Timestamp(today) + pd.Timedelta(days=1)]  # none from the future
     # from before the year, so that a January refund finds its December purchase, and counts there
     start = dt.date(today.year, 1, 1) - dt.timedelta(days=REFUND_DAYS)
     spending = refunds_to_purchase(get_spending(transactions, plan, start))
     spending = spending[spending.Date.dt.year == today.year]
-    by_month = spending.pivot_table(index="Category", columns=spending.Date.dt.month, values="Value", aggfunc="sum")
+    by_month = spending.pivot_table(index="Line", columns=spending.Date.dt.month, values="Value", aggfunc="sum")
     by_month = by_month.reindex(columns=range(1, 13)).fillna(0.0)
-    spent = {c["name"]: by_month.loc[c["name"]].tolist() if c["name"] in by_month.index else [0.0] * 12
-             for c in plan["categories"]}
-    budgets = {c["name"]: month_budgets(c) for c in plan["categories"]}
+    budgets = plan["budgets"]
+    spent = {name: by_month.loc[name].tolist() if name in by_month.index else [0.0] * 12 for name in budgets}
     this_month = {name: values[month - 1] for name, values in spent.items()}
 
     def line(entry, budget, value, **more):
-        return {"label": entry.get("label", entry["category"]), "spent": value, "budget": budget, **more}
+        return {"label": entry.get("label", entry["line"]), "spent": value, "budget": budget, **more}
 
     def year_of(name):
         return {"year_spent": sum(spent[name]), "year_budget": sum(budgets[name])}
@@ -145,7 +160,7 @@ def get_month(transactions: pd.DataFrame, plan: dict, today: dt.date) -> dict:
     total_spent, to_come, flexible = bills_paid, bills_budget - bills_paid, 0.0
     set_aside, lines = bills_budget, []
     for entry in screen["month"]:
-        name = entry["category"]
+        name = entry["line"]
         value = this_month[name]
         if entry.get("set_aside"):
             budget = budgets[name][month - 1]
@@ -157,7 +172,7 @@ def get_month(transactions: pd.DataFrame, plan: dict, today: dt.date) -> dict:
         total_spent += value
         lines.append(line(entry, budget, value, **year_of(name)))
 
-    listed = {*screen["bills"], *(entry["category"] for entry in screen["month"])}
+    listed = {*screen["bills"], *(entry["line"] for entry in screen["month"])}
     for name in budgets.keys() - listed:
         flexible += budgets[name][month - 1]
         total_spent += this_month[name]
@@ -176,5 +191,5 @@ def get_month(transactions: pd.DataFrame, plan: dict, today: dt.date) -> dict:
         "flexible": flexible,
         "bills": {"spent": bills_paid, "budget": bills_budget},
         "lines": lines,
-        "year": [line(entry, sum(budgets[entry["category"]]), sum(spent[entry["category"]])) for entry in screen["year"]],
+        "year": [line(entry, sum(budgets[entry["line"]]), sum(spent[entry["line"]])) for entry in screen["year"]],
     }
