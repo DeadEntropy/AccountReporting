@@ -4,7 +4,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from bkanalysis.process import amazon_split, business_expenses as be
+from bkanalysis.process import business_expenses as be
 from bkanalysis.process.process import Process
 
 
@@ -53,7 +53,8 @@ def test_reads_every_file(config):
     assert be.find_claimed(df, settings)[0].all()
 
 
-@pytest.mark.parametrize("text", ["T,05/03/2026,Card A,10\n", "T,2026-03-05,Card A,\n", "T,2026-03-05,Card A,ten\n"])
+@pytest.mark.parametrize("text", ["T,05/03/2026,Card A,10\n", "T,2026-03-05,Card A,\n", "T,2026-03-05,Card A,ten\n",
+                                  "T,2026-03-05,Card A,inf\n"])
 def test_a_damaged_file_or_none_claims_nothing(config, tmp_path, text, caplog):
     df = frame(("2026-03-05", "Card A", -10.0, "a.csv"))
     settings = config(text)
@@ -90,14 +91,3 @@ def test_only_the_type_of_a_claimed_charge_changes(config, caplog):
     for full_types in ([], [["BE", "Business Expenses", "??"]]):  # the mapping files don't know the type, or its master
         pd.testing.assert_frame_equal(process(settings, full_types)._set_claimed_type(df.copy(), np.array([1])), df)
     assert "keep their category" in caplog.text
-
-
-def test_a_claimed_amazon_charge_is_not_split(monkeypatch):
-    seen = []
-    monkeypatch.setattr(amazon_split, "load_purchases", lambda folder: ([], {}))
-    monkeypatch.setattr(amazon_split, "load_categories", lambda path: {})
-    monkeypatch.setattr(amazon_split, "_split_rows", lambda df, *_: (seen.append(len(df)), ([], set()))[1])
-    settings = {"Amazon": {"folder": "x", "path_map_item": "x", "account_name": "Amazon", "account_type": "current"}}
-    df = frame(("2026-03-05", "Card A", -10.0, "a.csv"), ("2026-03-05", "Card A", -20.0, "a.csv"))
-    amazon_split.add_rows(df, settings, skip=np.array([True, False]))
-    assert seen == [1]

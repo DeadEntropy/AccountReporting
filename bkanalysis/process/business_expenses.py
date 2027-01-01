@@ -71,7 +71,7 @@ def load_claims(folder: Path) -> pd.DataFrame:
     claims = claims.dropna(how="all").reset_index(drop=True)
     claims[DATE] = pd.to_datetime(claims[DATE], format="%Y-%m-%d")
     claims[AMOUNT] = claims[AMOUNT].astype(float)
-    if claims[[DATE, AMOUNT]].isna().any(axis=None):
+    if claims[DATE].isna().any() or not np.isfinite(claims[AMOUNT]).all():
         raise ValueError("a claim has no date or no amount")
     claims[CARD] = claims[CARD].fillna("").str.strip()
     return claims

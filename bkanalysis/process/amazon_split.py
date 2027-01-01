@@ -56,7 +56,7 @@ def add_rows(df: pd.DataFrame, config, skip=None) -> tuple[pd.DataFrame, pd.Data
     try:
         payments, orders = load_purchases(Path(ch.get_path(section, "folder")))
         categories = load_categories(ch.get_path(section, "path_map_item"))
-        rows, unknown = _split_rows(df if skip is None else df[~skip], payments, orders, categories)
+        rows, unknown = _split_rows(df, payments, orders, categories, set() if skip is None else set(df.index[skip]))
         account = {"Account": section["account_name"], "AccountType": section["account_type"]}
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         log.warning("Amazon charges not split: %s", type(exc).__name__)
@@ -71,11 +71,14 @@ def add_rows(df: pd.DataFrame, config, skip=None) -> tuple[pd.DataFrame, pd.Data
     return pd.concat([df, added], ignore_index=True), unmapped
 
 
-def _split_rows(df: pd.DataFrame, payments: list[dict], orders: dict, categories: dict) -> tuple[list[dict], set]:
-    """The rows to add, and the (asin, title) of the products bought that have no category."""
+def _split_rows(df: pd.DataFrame, payments: list[dict], orders: dict, categories: dict, skip: set) -> tuple[list[dict], set]:
+    """The rows to add, and the (asin, title) of the products bought that have no category. The charges labelled `skip`
+    are matched, so that their payment doesn't go to another charge, but not split."""
     charges = df[(df["MemoMapped"] == MEMO) & (df["Currency"] == CURRENCY)]
     rows, unknown = [], set()
     for label, payment in match(charges, payments).items():
+        if label in skip:
+            continue
         bought = [orders.get(number) or {} for number in payment["orders"]]
         if not bought or not all(order.get("items") for order in bought):  # what an order held is needed for all of them
             continue

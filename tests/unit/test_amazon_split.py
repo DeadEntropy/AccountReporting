@@ -2,6 +2,7 @@
 
 import json
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -155,3 +156,10 @@ def test_some_units_of_one_product():
 @pytest.mark.parametrize("cents", [-1, 1, -100, 9999])
 def test_every_cent_is_shared(cents):
     assert sum(az._share(cents, [1, 1, 1])) == cents
+
+
+def test_a_skipped_charge_keeps_its_payment_and_is_not_split(config):
+    df = frame(("2026-03-01", -10.0, "AMAZON"), ("2026-03-03", -10.0, "AMAZON"))
+    settings = config([("2026-03-01", -10.0, "0000", "1")], {"1": {"items": [item("T1", 10.0)]}})
+    assert len(az.add_rows(df, settings)[0]) == 4
+    assert az.add_rows(df, settings, skip=np.array([True, False]))[0] is df
