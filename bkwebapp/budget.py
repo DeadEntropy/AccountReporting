@@ -56,6 +56,9 @@ def load_plan(path: str) -> dict:
                 raise ValueError(f"{full_type}|{sub_type}: months must be 12 weights")
             name = find(full_type, sub_type)
             budgets[name] = [total + value for total, value in zip(budgets[name], month_budgets(entry))]
+    for entry in [*screen["month"], *screen["year"]]:
+        if "last_year" in entry and entry["last_year"] <= sum(budgets[entry["line"]]):
+            raise ValueError(f"screen: {entry['line']}: last_year must be more than the year's budget")
     return {"year": budget["year"], "target": income["target"], "rates_to_usd": dashboard["rates_to_usd"],
             "lines": lines, "budgets": budgets, "screen": screen}
 
@@ -148,7 +151,9 @@ def get_month(transactions: pd.DataFrame, plan: dict, today: dt.date) -> dict:
     this_month = {name: values[month - 1] for name, values in spent.items()}
 
     def line(entry, budget, value, **more):
-        return {"label": entry.get("label", entry["line"]), "spent": value, "budget": budget, **more}
+        # goal: how much less than the year before, for a line to cut back
+        goal = 1 - sum(budgets[entry["line"]]) / entry["last_year"] if "last_year" in entry else None
+        return {"label": entry.get("label", entry["line"]), "spent": value, "budget": budget, "goal": goal, **more}
 
     def year_of(name):
         return {"year_spent": sum(spent[name]), "year_budget": sum(budgets[name])}
@@ -181,6 +186,7 @@ def get_month(transactions: pd.DataFrame, plan: dict, today: dt.date) -> dict:
     last = transactions.Date.max()
     return {
         "month": f"{today:%B}",
+        "goal_year": plan["year"] - 1,
         "days_left": calendar.monthrange(today.year, month)[1] - today.day,
         "data_to": f"{last.day} {last:%B %Y}",
         "trial": today.year != plan["year"],  # a year measured against another year's budget

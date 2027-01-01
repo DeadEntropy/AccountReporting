@@ -141,6 +141,8 @@ same every month without it).
 - `screen.bills` are set aside at 1/12 of their year, whenever they are really paid. Lines with `set_aside` are too, but
   going over their budget lowers what is left.
 - The other lines of `screen.month`: what goes over is taken off that line's later months; what isn't spent is saved.
+- `last_year` (a line of `screen.month` or `screen.year`) marks a line to cut back: what it cost the year before, more than
+  its budget. The page shows these lines large, with the goal ("20% less than 2030"), and the others of the month small.
 - A refund counts in the month of its purchase (same shop and line, up to 120 days before).
 
 ## Running with Docker

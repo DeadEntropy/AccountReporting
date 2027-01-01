@@ -168,7 +168,19 @@ def test_overspending_lowers_the_later_months_of_a_line_but_not_below_zero(_mont
     assert _month(*rows, day=dt.date(2032, 1, 1))["trial"]
 
 
+def test_a_line_to_cut_back_has_a_goal(tmp_path):
+    files = copy.deepcopy(FILES)
+    files["budget_dashboard.json"]["screen"]["month"][0]["last_year"] = 1500  # the budget is 1200
+    files["budget_dashboard.json"]["screen"]["year"][0]["last_year"] = 4800  # 3600
+    month = budget.get_month(_transactions(("2031-05-01", -1, "Food", "Grocery", "SHOP")),
+                             budget.load_plan(_write(tmp_path, files)), dt.date(2031, 5, 11))
+    assert [line["goal"] for line in month["lines"]] == [pytest.approx(0.2), None]
+    assert month["year"][0]["goal"] == pytest.approx(0.25)
+    assert month["goal_year"] == 2030
+
+
 @pytest.mark.parametrize("change, message", [
+    (lambda files: files["budget_dashboard.json"]["screen"]["month"][0].update(last_year=1200), "last_year"),
     (lambda files: files["budget_dashboard.json"]["screen"]["bills"].append("Nothing"), "Nothing"),
     (lambda files: files["budget_dashboard.json"]["screen"]["bills"].append("Fun"), "listed twice"),
     (lambda files: files["budget_dashboard.json"]["lines"].pop("Rest"), "all the rest"),
