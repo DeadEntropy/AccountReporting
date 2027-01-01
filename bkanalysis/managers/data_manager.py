@@ -61,6 +61,7 @@ class DataManager:
         self.transactions = None
         self.unmapped = None  # unattended builds: the memos that still need mapping
         self.unmapped_items = None  # the Amazon products that still need a category (process.amazon_split)
+        self.unmatched_expenses = None  # the expenses claimed without a charge (process.business_expenses)
 
     @property
     def accounts(self):
@@ -154,6 +155,7 @@ class DataManager:
             remove_offsetting=self.remove_offsetting,
         )
         self.unmapped_items = pr.unmapped_items
+        self.unmatched_expenses = pr.unmatched_expenses
         if not self.interactive:
             self.unmapped = pr.log_unmapped(df)
         return df
