@@ -12,6 +12,9 @@ no row is added. The employer's payments get the same type from TypeMapping, lik
 to 0 once everything claimed was paid back. A claim without a charge is returned to be listed (claims are private:
 only their number is logged).
 
+Amazon charges are left out, so a claim for one is listed too: amazon_split adds rows that cancel the charge in its own
+category, which would be wrong once the charge had another type.
+
 Config, all required; without the section nothing is looked for:
 
     [BusinessExpenses]
@@ -29,6 +32,7 @@ import numpy as np
 import pandas as pd
 
 from bkanalysis.config import config_helper as ch
+from bkanalysis.process import amazon_split
 
 SECTION = "BusinessExpenses"
 CURRENCY = "USD"
@@ -81,6 +85,7 @@ def match(df: pd.DataFrame, claims: pd.DataFrame) -> dict[int, int]:
     """{label of a claim: position of its charge in `df`}: same amount and account, at most MAX_DAYS apart. The closest
     dates are paired first, and a charge backs one claim only."""
     real = (df["Currency"] == CURRENCY) & ~df["SourceFile"].fillna("").str.lower().str.endswith(".json")  # not scripted
+    real &= df["MemoMapped"] != amazon_split.MEMO
     by_cents = {}
     rows = zip(np.flatnonzero(real), df.loc[real.values, "Amount"], pd.to_datetime(df.loc[real.values, "Date"]),
                df.loc[real.values, "Account"])

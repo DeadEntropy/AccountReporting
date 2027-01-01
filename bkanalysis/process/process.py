@@ -373,7 +373,7 @@ class Process:
         memo_mapped = self.map_memo(df_out.MemoSimple)
         df_out.MemoMapped = memo_mapped
         claimed, self.unmatched_expenses = business_expenses.find_claimed(df_out, self.config)
-        df_out, self.unmapped_items = amazon_split.add_rows(df_out, self.config, skip=claimed)
+        df_out, self.unmapped_items = amazon_split.add_rows(df_out, self.config)
 
         df_out = self.extend_types(df_out, False, ignore_overrides)
         # the rows of the split come after the others, so the positions found before it still hold

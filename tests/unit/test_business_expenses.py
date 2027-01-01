@@ -10,7 +10,8 @@ from bkanalysis.process.process import Process
 
 def frame(*rows):
     return pd.DataFrame([{"Date": pd.Timestamp(date), "Account": account, "Amount": amount, "Currency": "USD",
-                          "SourceFile": source} for date, account, amount, source in rows])
+                          "SourceFile": source, "MemoMapped": memo[0] if memo else "SHOP"}
+                         for date, account, amount, source, *memo in rows])
 
 
 @pytest.fixture
@@ -40,6 +41,7 @@ def test_closest_dates_first_and_each_charge_once(config):
 @pytest.mark.parametrize("row", [
     ("2026-03-20", "Card A", -10.0, "a.csv"),  # too far away
     ("2026-03-05", "Card A", -10.0, "scripts.json"),  # not a real charge
+    ("2026-03-05", "Card A", -10.0, "a.csv", "AMAZON"),  # split by product
 ])
 def test_other_charges_stay(config, row):
     claimed, unmatched = be.find_claimed(frame(row), config("T,2026-03-05,Card A,10\n"))
