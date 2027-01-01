@@ -28,10 +28,11 @@ dd{margin:0;font-weight:600}
 .rate span{display:flex;align-items:center;gap:10px}
 .dot{width:24px;height:24px;border-radius:50%}
 .note{color:var(--ink2);font-size:20px}
-.right{display:flex;flex-direction:column;padding-bottom:10px}
+.right{display:grid;grid-template-rows:minmax(0,1fr) auto;gap:16px;min-width:0;min-height:0}
+.month{display:flex;flex-direction:column;padding-bottom:10px}
+.year{background:#e3eaf3;--track:#c6d0dc;padding:14px 26px 10px}
 .grid{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);grid-auto-rows:minmax(0,1fr);gap:0 40px}
-.grid.year{flex:0 0 auto;grid-auto-rows:auto;padding:6px 0 8px}
-.sep{border-top:2px solid var(--track);padding-top:10px}
+.year .grid{grid-auto-rows:auto;padding:10px 0 8px}
 .cell{display:flex;flex-direction:column;justify-content:center;min-width:0}
 .top{display:flex;justify-content:space-between;align-items:baseline;gap:8px;white-space:nowrap;margin-bottom:5px}
 .top span{font-size:27px;overflow:hidden;text-overflow:ellipsis}
@@ -103,12 +104,12 @@ function draw(d) {
       <div class="rate"><b>${known ? percent(rate.value) : '–'}</b><span><i class="dot" style="background:var(--${dot})"></i>${esc(word)}</span></div>
       <div class="note">this year so far, without the bonus</div></div>
   </div>
-  <div class="card right">
-    <div class="grid">${d.lines.map(monthLine).join('')}${cell(bills, 'blue', `${money(bills.budget - bills.spent)} <em class="quiet">to come</em>`,
-      `${money(bills.spent)} paid of ${money(bills.budget)} a month`)}</div>
-    <div class="note sep">For the whole year</div>
-    <div class="grid year">${d.year.map(yearLine).join('')}</div>
-    <div class="note" id="date">Data to ${esc(d.data_to)}${d.trial ? ' · TRIAL: not the budget’s year' : ''}</div>
+  <div class="right">
+    <div class="card month"><h1>This month</h1><div class="grid">${d.lines.map(monthLine).join('')}${cell(bills, 'blue', `${money(bills.budget - bills.spent)} <em class="quiet">to come</em>`,
+      `${money(bills.spent)} paid of ${money(bills.budget)} a month`)}</div></div>
+    <div class="card year"><h1>For the whole year</h1>
+    <div class="grid">${d.year.map(yearLine).join('')}</div>
+    <div class="note" id="date">Data to ${esc(d.data_to)}${d.trial ? ' · TRIAL: not the budget’s year' : ''}</div></div>
   </div>`;
 }
 let shown = false;
