@@ -28,10 +28,11 @@ dd{margin:0;font-weight:600}
 .rate span{display:flex;align-items:center;gap:10px}
 .dot{width:24px;height:24px;border-radius:50%}
 .note{color:var(--ink2);font-size:20px}
-.right{display:flex;flex-direction:column;padding-bottom:10px}
+.right{display:grid;grid-template-rows:minmax(0,1fr) auto;gap:16px;min-width:0;min-height:0}
+.month{display:flex;flex-direction:column;padding-bottom:10px}
+.year{background:#e3eaf3;--track:#c6d0dc;padding:14px 26px 10px}
 .grid{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);grid-auto-rows:minmax(0,1fr);gap:0 40px}
-.grid.year{flex:0 0 auto;grid-auto-rows:auto;padding:6px 0 8px}
-.sep{border-top:2px solid var(--track);padding-top:10px}
+.year .grid{grid-auto-rows:auto;padding:10px 0 8px}
 .cell{display:flex;flex-direction:column;justify-content:center;min-width:0}
 .top{display:flex;justify-content:space-between;align-items:baseline;gap:8px;white-space:nowrap;margin-bottom:5px}
 .top span{font-size:27px;overflow:hidden;text-overflow:ellipsis}
@@ -41,6 +42,18 @@ dd{margin:0;font-weight:600}
 .meter{height:18px;border-radius:9px;background:var(--track);overflow:hidden}
 .meter div{height:100%;border-radius:9px}
 small{font-size:17px;color:var(--ink2);margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.focus{flex:1;min-height:0;display:grid;grid-auto-rows:minmax(0,1fr)}
+.big .top{margin-bottom:4px}
+.big .top span{font-size:34px;font-weight:600;line-height:1.25}
+.big .top b{font-size:48px;line-height:1}
+.big .top em{font-size:24px}
+.big .meter{height:22px;border-radius:11px;flex:none}
+.big small{font-size:19px;line-height:1.25}
+.rest{margin-top:8px;display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:0 28px;border-top:2px solid var(--track);padding:10px 0 6px}
+.rest .top span{font-size:23px}
+.rest .top b{font-size:27px}
+.rest .top em{font-size:18px}
+.rest .meter{height:16px;flex:none}
 .message{grid-column:1/-1;align-self:center;text-align:center;font-size:34px}
 @media (orientation:portrait){
 #app{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}
@@ -48,6 +61,8 @@ small{font-size:17px;color:var(--ink2);margin-top:4px;white-space:nowrap;overflo
 .main{height:490px}
 .hero{font-size:215px}
 .hero.long{font-size:195px}
+.cutting .main{height:352px}
+.cutting .hero{font-size:112px}
 }
 </style>
 </head>
@@ -69,9 +84,9 @@ function amount(line) {
   const left = line.budget - line.spent;
   return left < -.5 ? `${money(-left)} <em>over</em>` : money(left);
 }
-function cell(line, colour, value, note) {
+function cell(line, colour, value, note, size = '') {
   const filled = line.budget > 0 ? width(line.spent, line.budget) : 100;
-  return `<div class="cell"><div class="top"><span>${esc(line.label)}</span><b>${value}</b></div>` +
+  return `<div class="cell${size}"><div class="top"><span>${esc(line.label)}</span><b>${value}</b></div>` +
     `<div class="meter"><div style="width:${filled}%;background:var(--${colour})"></div></div><small>${note}</small></div>`;
 }
 function monthLine(line) {
@@ -79,8 +94,25 @@ function monthLine(line) {
   return cell(line, level(line.spent, line.budget), amount(line),
     `${month} · year ${share(line.year_spent, line.year_budget)}% of ${money(line.year_budget)}`);
 }
-function yearLine(line) {
-  return cell(line, level(line.spent, line.budget), amount(line), `${share(line.spent, line.budget)}% of ${money(line.budget)}`);
+const isLeft = line => line.budget > 0 && line.budget - line.spent >= -.5;
+const goal = (line, d) => line.goal === null ? '' : ` · goal ${percent(line.goal)} less than ${d.goal_year}`;
+function yearLine(line, d) {
+  return cell(line, level(line.spent, line.budget), amount(line),
+    `${share(line.spent, line.budget)}% of ${money(line.budget)}${goal(line, d)}`);
+}
+function bigLine(line, d) {
+  const value = amount(line) + (isLeft(line) ? ' <em class="quiet">left</em>' : '');
+  return cell(line, level(line.spent, line.budget), value,
+    `${money(line.spent)} spent of ${money(line.budget)}${goal(line, d)}`, ' big');
+}
+const smallLine = line => cell(line, level(line.spent, line.budget), amount(line), `${isLeft(line) ? 'left ' : ''}of ${money(line.budget)}`);
+function monthCard(d, bills) {
+  const cuts = d.lines.filter(line => line.goal !== null), others = d.lines.filter(line => line.goal === null);
+  const toCome = money(bills.budget - bills.spent);
+  if (!cuts.length) return `<div class="grid">${d.lines.map(monthLine).join('')}${cell(bills, 'blue',
+    `${toCome} <em class="quiet">to come</em>`, `${money(bills.spent)} paid of ${money(bills.budget)} a month`)}</div>`;
+  return `<div class="focus">${cuts.map(line => bigLine(line, d)).join('')}</div>
+    <div class="rest">${others.map(smallLine).join('')}${cell(bills, 'blue', toCome, `to come of ${money(bills.budget)}`)}</div>`;
 }
 function draw(d) {
   const over = d.left < -.5, hero = money(Math.abs(d.left));
@@ -90,6 +122,7 @@ function draw(d) {
     : rate.value >= rate.lowest ? ['amber', `below ${percent(rate.target)}`] : ['red', `below ${percent(rate.lowest)}`];
   const days = d.days_left === 0 ? 'last day' : `${d.days_left} day${d.days_left === 1 ? '' : 's'} to go`;
   const bills = {label: 'Bills', ...d.bills};
+  app.classList.toggle('cutting', d.lines.some(line => line.goal !== null));
   app.innerHTML = `<div class="side">
     <div class="card main" style="background:${background};color:${ink}">
       <h1>${over ? 'Over in ' + esc(d.month) : esc(d.month) + ' buffer'}</h1>
@@ -103,12 +136,11 @@ function draw(d) {
       <div class="rate"><b>${known ? percent(rate.value) : '–'}</b><span><i class="dot" style="background:var(--${dot})"></i>${esc(word)}</span></div>
       <div class="note">this year so far, without the bonus</div></div>
   </div>
-  <div class="card right">
-    <div class="grid">${d.lines.map(monthLine).join('')}${cell(bills, 'blue', `${money(bills.budget - bills.spent)} <em class="quiet">to come</em>`,
-      `${money(bills.spent)} paid of ${money(bills.budget)} a month`)}</div>
-    <div class="note sep">For the whole year</div>
-    <div class="grid year">${d.year.map(yearLine).join('')}</div>
-    <div class="note" id="date">Data to ${esc(d.data_to)}${d.trial ? ' · TRIAL: not the budget’s year' : ''}</div>
+  <div class="right">
+    <div class="card month"><h1>Budget this month</h1>${monthCard(d, bills)}</div>
+    <div class="card year"><h1>Budget this year</h1>
+    <div class="grid">${d.year.map(line => yearLine(line, d)).join('')}</div>
+    <div class="note" id="date">Data to ${esc(d.data_to)}${d.trial ? ' · TRIAL: not the budget’s year' : ''}</div></div>
   </div>`;
 }
 let shown = false;
