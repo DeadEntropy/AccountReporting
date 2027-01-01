@@ -142,7 +142,8 @@ same every month without it).
   going over their budget lowers what is left.
 - The other lines of `screen.month`: what goes over is taken off that line's later months; what isn't spent is saved.
 - `last_year` (a line of `screen.month` or `screen.year`) marks a line to cut back: what it cost the year before, more than
-  its budget. The page shows these lines large, with the goal ("20% less than 2030"), and the others of the month in one row below.
+  its budget. The page shows the goal ("20% less than 2030") under these lines. Those of the month are also large, with
+  the month's other lines in one row below.
 - A refund counts in the month of its purchase (same shop and line, up to 120 days before).
 
 ## Running with Docker
