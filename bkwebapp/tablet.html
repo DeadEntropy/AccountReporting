@@ -45,12 +45,15 @@ small{font-size:17px;color:var(--ink2);margin-top:4px;white-space:nowrap;overflo
 .focus{flex:1;min-height:0;display:grid;grid-auto-rows:minmax(0,1fr)}
 .big .top{margin-bottom:4px}
 .big .top span{font-size:34px;font-weight:600;line-height:1.25}
-.big .top b{font-size:50px;line-height:1}
+.big .top b{font-size:48px;line-height:1}
 .big .top em{font-size:24px}
-.big .meter{height:24px;border-radius:12px;flex:none}
+.big .meter{height:22px;border-radius:11px;flex:none}
 .big small{font-size:19px;line-height:1.25}
-.rest{display:flex;flex-wrap:wrap;justify-content:space-between;gap:0 24px;border-top:2px solid var(--track);padding-top:8px;font-size:20px;color:var(--ink2);white-space:nowrap}
-.rest em{font-style:normal;color:var(--redtext)}
+.rest{margin-top:8px;display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:0 28px;border-top:2px solid var(--track);padding:10px 0 6px}
+.rest .top span{font-size:23px}
+.rest .top b{font-size:27px}
+.rest .top em{font-size:18px}
+.rest .meter{height:16px;flex:none}
 .message{grid-column:1/-1;align-self:center;text-align:center;font-size:34px}
 @media (orientation:portrait){
 #app{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}
@@ -58,8 +61,8 @@ small{font-size:17px;color:var(--ink2);margin-top:4px;white-space:nowrap;overflo
 .main{height:490px}
 .hero{font-size:215px}
 .hero.long{font-size:195px}
-.cutting .main{height:400px}
-.cutting .hero{font-size:150px}
+.cutting .main{height:352px}
+.cutting .hero{font-size:112px}
 }
 </style>
 </head>
@@ -102,13 +105,14 @@ function bigLine(line, d) {
   return cell(line, level(line.spent, line.budget), value,
     `${money(line.spent)} spent of ${money(line.budget)}${goal(line, d)}`, ' big');
 }
-const smallLine = line => `<span>${esc(line.label)} <b>${amount(line)}</b>${isLeft(line) ? ' left' : ''}</span>`;
+const smallLine = line => cell(line, level(line.spent, line.budget), amount(line), `${isLeft(line) ? 'left ' : ''}of ${money(line.budget)}`);
 function monthCard(d, bills) {
   const cuts = d.lines.filter(line => line.goal !== null), others = d.lines.filter(line => line.goal === null);
-  if (!cuts.length) return `<h1>This month</h1><div class="grid">${d.lines.map(monthLine).join('')}${cell(bills, 'blue',
-    `${money(bills.budget - bills.spent)} <em class="quiet">to come</em>`, `${money(bills.spent)} paid of ${money(bills.budget)} a month`)}</div>`;
-  return `<h1>Cutting back this month</h1><div class="focus">${cuts.map(line => bigLine(line, d)).join('')}</div>
-    <div class="rest">${others.map(smallLine).join('')}<span>Bills <b>${money(bills.budget - bills.spent)}</b> to come</span></div>`;
+  const toCome = money(bills.budget - bills.spent);
+  if (!cuts.length) return `<div class="grid">${d.lines.map(monthLine).join('')}${cell(bills, 'blue',
+    `${toCome} <em class="quiet">to come</em>`, `${money(bills.spent)} paid of ${money(bills.budget)} a month`)}</div>`;
+  return `<div class="focus">${cuts.map(line => bigLine(line, d)).join('')}</div>
+    <div class="rest">${others.map(smallLine).join('')}${cell(bills, 'blue', toCome, `to come of ${money(bills.budget)}`)}</div>`;
 }
 function draw(d) {
   const over = d.left < -.5, hero = money(Math.abs(d.left));
@@ -133,8 +137,8 @@ function draw(d) {
       <div class="note">this year so far, without the bonus</div></div>
   </div>
   <div class="right">
-    <div class="card month">${monthCard(d, bills)}</div>
-    <div class="card year"><h1>${d.year.length && d.year.every(line => line.goal !== null) ? 'Cutting back this year' : 'For the whole year'}</h1>
+    <div class="card month"><h1>Budget this month</h1>${monthCard(d, bills)}</div>
+    <div class="card year"><h1>Budget this year</h1>
     <div class="grid">${d.year.map(line => yearLine(line, d)).join('')}</div>
     <div class="note" id="date">Data to ${esc(d.data_to)}${d.trial ? ' · TRIAL: not the budget’s year' : ''}</div></div>
   </div>`;
