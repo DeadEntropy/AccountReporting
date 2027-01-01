@@ -288,7 +288,7 @@ class TestDataManagerOrder:
         seen = {}
 
         class FakeProcess:
-            unmapped_items = None
+            unmapped_items = unmatched_expenses = None
 
             def __init__(self, cfg, interactive=True):
                 seen["interactive"] = interactive

@@ -5,10 +5,11 @@ import logging
 import os
 import re
 
+import numpy as np
 import pandas as pd
 from bkanalysis.config import config_helper as ch
 from bkanalysis.file_io import write_csv_atomic
-from bkanalysis.process import amazon_split
+from bkanalysis.process import amazon_split, business_expenses
 from bkanalysis.process.iat_identification import IatIdentification
 
 from bkanalysis.process.process_helper import (
@@ -72,6 +73,7 @@ class Process:
         self.unmapped_memos = set()
         self.untyped_memos = set()
         self.unmapped_items = None  # Amazon products without a category (see amazon_split), after `extend`
+        self.unmatched_expenses = None  # claims without a charge (see business_expenses), after `extend`
 
         if config is None:
             self.config = configparser.ConfigParser()
@@ -370,9 +372,32 @@ class Process:
 
         memo_mapped = self.map_memo(df_out.MemoSimple)
         df_out.MemoMapped = memo_mapped
-        df_out, self.unmapped_items = amazon_split.add_rows(df_out, self.config)
+        claimed, self.unmatched_expenses = business_expenses.find_claimed(df_out, self.config)
+        df_out, self.unmapped_items = amazon_split.add_rows(df_out, self.config, skip=claimed)
 
-        return self.extend_types(df_out, False, ignore_overrides)
+        df_out = self.extend_types(df_out, False, ignore_overrides)
+        # the rows of the split come after the others, so the positions found before it still hold
+        return self._set_claimed_type(df_out, np.flatnonzero(claimed))
+
+    def _set_claimed_type(self, df, positions):
+        """gives the rows at `positions` the type of the business expenses, whatever their memo's"""
+        if not len(positions):
+            return df
+        section = self.config[business_expenses.SECTION]
+        type_, subtype = section["type"].strip(), section["subtype"].strip()
+        full_types = dict(zip(self.map_full_type["Type"], self.map_full_type["FullType"]))
+        full_subtypes = dict(zip(self.map_full_subtype["SubType"], self.map_full_subtype["FullSubType"]))
+        masters = dict(zip(self.map_full_type["Type"], self.map_full_type["MasterType"]))
+        full_masters = dict(zip(self.map_master["MasterType"], self.map_master["FullMasterType"]))
+        if type_ not in full_types or subtype not in full_subtypes or masters[type_] not in full_masters:
+            log.warning("Business expenses keep their category: their type, subtype or master type isn't in the mapping files")
+            return df
+        master = masters[type_]
+        values = {"Type": type_, "FullType": full_types[type_], "SubType": subtype,
+                  "FullSubType": full_subtypes[subtype], "MasterType": master, "FullMasterType": full_masters[master]}
+        for column, value in values.items():
+            df.iloc[positions, df.columns.get_loc(column)] = value
+        return df
 
     def extend_types(self, df_out, only_full=True, ignore_overrides=True):
         df_out["YearToDate"] = df_out["Date"].apply(get_year_to_date)

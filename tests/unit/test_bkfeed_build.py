@@ -132,6 +132,25 @@ class TestBuild:
         assert set(added.FullType.dropna()) >= {"Others"} and len(added) == 4
         assert added.groupby("Date").Quantity.sum().to_dict() == {"2026-10-01": 0, "2026-10-05": 0}
 
+    def test_gives_the_claimed_expenses_their_type_and_lists_the_claims_without_a_charge(self, settings, lake_config, tmp_path):
+        (tmp_path / "Lake" / "trip.csv").write_text(
+            STATEMENT_HEADER + " ,01/10/2026,Bank A Credit 1234,-30.0,Card,TAXI RIDE\n", encoding="utf-8")
+        (tmp_path / "claims").mkdir()
+        (tmp_path / "claims" / "claims.csv").write_text(
+            "Trip,Charge date,Card,Amount\nT,2026-09-30,Bank A Credit 1234,30\nT,2026-09-30,Bank A Credit 1234,7\n")
+        for key, row in (("path_map_full_type", {"Type": "BE", "FullType": "Business Expenses", "MasterType": "XI"}),
+                         ("path_map_full_subtype", {"SubType": "BE", "FullSubType": "Business Expenses"}),
+                         ("path_map_full_master_type", {"MasterType": "XI", "FullMasterType": "Ex. Income"})):
+            table = pd.read_csv(config_helper.get_path(lake_config["Mapping"], key))
+            pd.concat([table, pd.DataFrame([row])]).to_csv(tmp_path / f"{key}.csv", index=False)
+            lake_config["Mapping"][key] = str(tmp_path / f"{key}.csv")
+        lake_config["BusinessExpenses"] = {"folder": str(tmp_path / "claims"), "type": "BE", "subtype": "BE"}
+        build.build(settings, lake_config)
+        df = pd.read_csv(settings.data_path / "data_manager.csv")
+        assert df[df.Type == "BE"][["Quantity", "FullType", "FullSubType", "FullMasterType"]].values.tolist() == [
+            [-30.0, "Business Expenses", "Business Expenses", "Ex. Income"]]
+        assert pd.read_csv(settings.data_path / build.UNMATCHED_EXPENSES_FILE).Amount.tolist() == [7]
+
     def test_holds_the_fetch_lock_from_reading_to_the_last_write(self, settings, lake_config, monkeypatch):
         from bkanalysis.managers.data_manager import DataManager
 

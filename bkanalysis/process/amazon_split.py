@@ -45,10 +45,10 @@ ITEM_COLUMNS = ["Asin", "Item", "AmazonCategory"]  # of the item mapping
 log = logging.getLogger(__name__)
 
 
-def add_rows(df: pd.DataFrame, config) -> tuple[pd.DataFrame, pd.DataFrame]:
+def add_rows(df: pd.DataFrame, config, skip=None) -> tuple[pd.DataFrame, pd.DataFrame]:
     """`df` (rows with a MemoMapped, no type yet) plus the rows that split its Amazon charges; and the products bought
     that need a category, as rows for the item mapping. The files being missing or damaged is logged, and leaves the
-    charges as they are: it must not stop a build."""
+    charges as they are: it must not stop a build. `skip` (a boolean per row): charges to leave whole."""
     unmapped = pd.DataFrame(columns=ITEM_COLUMNS)
     if SECTION not in config:
         return df, unmapped
@@ -56,7 +56,7 @@ def add_rows(df: pd.DataFrame, config) -> tuple[pd.DataFrame, pd.DataFrame]:
     try:
         payments, orders = load_purchases(Path(ch.get_path(section, "folder")))
         categories = load_categories(ch.get_path(section, "path_map_item"))
-        rows, unknown = _split_rows(df, payments, orders, categories)
+        rows, unknown = _split_rows(df if skip is None else df[~skip], payments, orders, categories)
         account = {"Account": section["account_name"], "AccountType": section["account_type"]}
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         log.warning("Amazon charges not split: %s", type(exc).__name__)
